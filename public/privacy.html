@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>TOPA — Privacy Policy</title>
-  <meta name="description" content="Official Privacy Policy for TOPA: The Real World Chase (com.tapapo.game). Full disclosure of location, billing, rewarded ads, and privacy protections." />
+  <meta name="description" content="Official Privacy Policy for TOPA: The Real World Chase (com.tapapo.game)." />
   <link rel="icon" type="image/png" href="/assets/topa_icon.png" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -16,11 +16,11 @@
     <div class="top-nav-inner">
       <a class="nav-brand" href="/">
         <img src="/assets/topa_logo_white.png" alt="TOPA Logo" />
-        <span class="nav-tag">PRIVACY PROTOCOL</span>
+        <span class="nav-tag">PRIVACY POLICY</span>
       </a>
       <div class="nav-links">
-        <a class="nav-link" href="/">Portal</a>
-        <a class="nav-link active" href="/privacy">Privacy</a>
+        <a class="nav-link" href="/">Home</a>
+        <a class="nav-link active" href="/privacy">Privacy Policy</a>
         <a class="nav-link" href="/terms">Terms</a>
         <a class="nav-link" href="/data-deletion">Data Deletion</a>
       </div>
@@ -34,7 +34,7 @@
         <span class="badge emerald">GOOGLE PLAY COMPLIANT</span>
       </div>
       <p style="color:var(--text-muted); font-size:14px;">
-        Authoritative GPS Tactical Stealth Tag Mobile Application &amp; Server Telemetry Notice
+        Privacy &amp; User Data Disclosures for TOPA: The Real World Chase
       </p>
       <div style="display:flex; flex-wrap:wrap; gap:14px; margin-top:14px; padding-top:14px; border-top:1px solid var(--border); font-family:'JetBrains Mono',monospace; font-size:12px; color:var(--text-muted);">
         <span><strong style="color:#FFF;">App:</strong> TOPA (The Real World Chase)</span>
@@ -45,131 +45,134 @@
     </header>
 
     <section class="brutalist-card" style="margin-bottom:22px; background:var(--surface-alt);">
-      <div class="mono-label" style="color:var(--orange); margin-bottom:14px;">// EXECUTIVE PRIVACY COMMITMENTS</div>
+      <div class="mono-label" style="color:var(--orange); margin-bottom:14px;">// CORE PRIVACY PRINCIPLES</div>
       <div class="grid-2">
         <div class="brutalist-card" style="background:#090D16; padding:16px;">
           <div class="mono-label" style="color:var(--emerald); margin-bottom:6px;">01. FOREGROUND GPS ONLY</div>
           <p style="font-size:13px; color:var(--text-muted);">
-            Location is accessed strictly while actively playing or calibrating a zone. Never tracked in the background when the app is closed.
+            Location is accessed strictly while you are actively calibrating a zone or playing a match in the foreground—never in the background.
           </p>
         </div>
         <div class="brutalist-card" style="background:#090D16; padding:16px;">
-          <div class="mono-label" style="color:var(--orange); margin-bottom:6px;">02. EPHEMERAL RAM PROCESSING</div>
+          <div class="mono-label" style="color:var(--orange); margin-bottom:6px;">02. EPHEMERAL MATCH LOCATION</div>
           <p style="font-size:13px; color:var(--text-muted);">
-            Match GPS coordinates are evaluated in volatile memory/Redis during live gameplay and automatically discarded upon room expiration.
+            Live match coordinates are processed only during active multiplayer gameplay and are not stored in permanent tracking databases.
           </p>
         </div>
         <div class="brutalist-card" style="background:#090D16; padding:16px;">
-          <div class="mono-label" style="color:var(--sky); margin-bottom:6px;">03. OPT-IN REWARDED ADS ONLY</div>
+          <div class="mono-label" style="color:var(--sky); margin-bottom:6px;">03. OPT-IN REWARDED ADS</div>
           <p style="font-size:13px; color:var(--text-muted);">
-            Zero ads interrupt active gameplay. Optional rewarded video clips are powered by Google AdMob; paid packs and Commander Pro disable ad prompts.
+            Optional rewarded videos are powered by Google AdMob between matches when you choose to watch them. Zero ads run during live games.
           </p>
         </div>
         <div class="brutalist-card" style="background:#090D16; padding:16px;">
-          <div class="mono-label" style="color:#FFF; margin-bottom:6px;">04. TLS 1.3 ENCRYPTED TRANSPORT</div>
+          <div class="mono-label" style="color:#FFF; margin-bottom:6px;">04. ENCRYPTED CONNECTIONS</div>
           <p style="font-size:13px; color:var(--text-muted);">
-            All client-to-server traffic uses HTTPS and WSS WebSocket encryption. We never sell your personal or location data.
+            All communications between the mobile app and our servers are encrypted in transit. We do not sell personal or location data.
           </p>
         </div>
       </div>
     </section>
 
     <article class="brutalist-card prose">
-      <h2>1. Introduction &amp; Scope</h2>
+      <h2>1. Introduction</h2>
       <p>
-        This Privacy Policy explains how <strong>TOPA</strong> ("the App", "we", "us"), operated by TOPA Studio, collects, uses, processes, stores, and protects information when you use the TOPA Android application (<code>com.tapapo.game</code>) and connected servers. This policy complies with the <strong>Google Play Developer Program Policies</strong>, including the User Data Policy, Location Policy, Payments Policy, and global regulations (GDPR / COPPA).
+        This Privacy Policy explains how <strong>TOPA</strong> ("the App", "we", "us"), collects, uses, and protects information when you use the Android app (<code>com.tapapo.game</code>) and related multiplayer services. This policy aligns with <strong>Google Play Developer Program Policies</strong>, including User Data, Location, Payments, and Families/Age policies.
       </p>
 
-      <h2>2. Data Categories &amp; Retention</h2>
+      <h2>2. Data We Process</h2>
       <div class="table-container">
         <table>
           <thead>
             <tr>
-              <th>Data Category</th>
-              <th>Elements Processed</th>
+              <th>Category</th>
+              <th>Information Processed</th>
               <th>Purpose</th>
               <th>Retention</th>
             </tr>
           </thead>
           <tbody>
             <tr>
-              <td><strong>Precise Location (GPS)</strong></td>
-              <td>Latitude, Longitude, Speed, Accuracy (<code>ACCESS_FINE_LOCATION</code>, <code>ACCESS_COARSE_LOCATION</code>)</td>
-              <td>Tag proximity verification (5m), safe-zone boundary checks, timed hunter radar pulses, and waypoint validation.</td>
-              <td>Ephemeral during active match session; local recap GPX stays strictly on your device unless exported by you.</td>
+              <td><strong>Precise &amp; Approximate Location</strong></td>
+              <td>Device GPS coordinates (<code>ACCESS_FINE_LOCATION</code>, <code>ACCESS_COARSE_LOCATION</code>) and speed.</td>
+              <td>Core gameplay: play-zone boundary checks, timed location pings, proximity tag confirmation, and waypoint verification.</td>
+              <td>Processed transiently during active match sessions only; personal match summaries stay on your device unless shared by you.</td>
             </tr>
             <tr>
-              <td><strong>Operative Profile</strong></td>
-              <td>Callsign, permanent handle (e.g. <code>@ghost_runner</code>), Firebase Auth UID, email, optional avatar URL.</td>
-              <td>Match lobbies, scoreboard identification, and persistent host credit / Commander entitlement lookup.</td>
-              <td>Retained until deleted via account deletion request.</td>
+              <td><strong>Account &amp; Profile Info</strong></td>
+              <td>Display callsign, user handle, Firebase authentication ID, and email (when linked).</td>
+              <td>Lobby identification, handle uniqueness, and restoring account entitlements across devices.</td>
+              <td>Retained while your account is active or until you request deletion.</td>
             </tr>
             <tr>
               <td><strong>Purchases &amp; Entitlements</strong></td>
-              <td>Google Play SKU IDs, purchase tokens, host credit count, and Commander subscription expiry.</td>
-              <td>Fraud-resistant receipt validation via Google Play Billing and restoring access across reinstalls.</td>
-              <td>Retained while account/entitlements remain active; credit card data is processed solely by Google Play.</td>
+              <td>Google Play product identifiers, purchase tokens, host credit balance, and active pass status.</td>
+              <td>Verifying Google Play Store purchases and unlocking host credits or subscriptions.</td>
+              <td>Retained with account entitlements; financial card info is handled exclusively by Google Play.</td>
             </tr>
             <tr>
-              <td><strong>Advertising ID (Opt-In Rewarded Ads)</strong></td>
-              <td>Google Advertising ID (<code>AD_ID</code>) via Google Mobile Ads SDK (AdMob).</td>
-              <td>Serving optional user-initiated rewarded video ads between matches (+1 Host Credit, capped at 2/day).</td>
-              <td>Managed per Google AdMob policies; not triggered for active matches or ad-free/Commander holders.</td>
+              <td><strong>Advertising ID (Rewarded Ads)</strong></td>
+              <td>Device Advertising ID (<code>AD_ID</code>) via Google Mobile Ads SDK (AdMob).</td>
+              <td>Delivering optional user-initiated rewarded video ads outside active gameplay.</td>
+              <td>Governed by Google AdMob policies; not requested when ad-free passes are active.</td>
             </tr>
             <tr>
-              <td><strong>Waypoint Camera Photos</strong></td>
-              <td>On-demand photos captured inside Waypoint Dash checkpoints (<code>CAMERA</code>).</td>
-              <td>Visual checkpoint verification and optional post-game match card overlays.</td>
-              <td>Stored locally on your device until deleted or shared via Android share sheet.</td>
+              <td><strong>Checkpoint Camera Photos</strong></td>
+              <td>Photos taken when tapping capture at Waypoint Dash checkpoints (<code>CAMERA</code>).</td>
+              <td>In-game checkpoint confirmation and optional share card backgrounds.</td>
+              <td>Stored locally on your device unless you choose to export or share them.</td>
             </tr>
             <tr>
               <td><strong>Age Verification (13+)</strong></td>
-              <td>Self-declared birthdate / age check during onboarding.</td>
-              <td>Enforcing our strict 13+ minimum age rule.</td>
-              <td>Stored locally on device; never sold or used for profiling.</td>
+              <td>Onboarding age/birthdate eligibility check.</td>
+              <td>Verifying players meet the minimum 13+ age requirement.</td>
+              <td>Stored locally on device; never sold or shared for marketing.</td>
             </tr>
           </tbody>
         </table>
       </div>
 
-      <h2>3. Foreground GPS Location Policy</h2>
+      <h2>3. Location Policy Disclosure</h2>
       <div class="callout">
         <p>
-          <strong>Location Notice:</strong> TOPA accesses precise GPS strictly because physical movement and tag proximity (5 meters) are the core mechanic of the game.
+          TOPA uses precise GPS solely during active gameplay and zone setup in the <strong>foreground</strong>. TOPA does <strong>not</strong> access background location when the app is closed.
         </p>
       </div>
-      <ul>
-        <li><strong>Foreground Only:</strong> GPS tracking operates exclusively while a match or zone calibration screen is active in the foreground. TOPA does <strong>NOT</strong> declare or access background location (<code>ACCESS_BACKGROUND_LOCATION</code> is explicitly removed).</li>
-        <li><strong>Private Room Scoping:</strong> Live coordinates are routed only to authorized players inside the exact matching cryptographic room code.</li>
-      </ul>
-
-      <h2>4. Third-Party SDKs &amp; Cloud Infrastructure</h2>
-      <ul>
-        <li><strong>Google Play Services, Billing &amp; Firebase Auth:</strong> Handles authentication and secure Play Store payments under the <a href="https://policies.google.com/privacy" target="_blank" rel="noopener">Google Privacy Policy</a>.</li>
-        <li><strong>Google AdMob:</strong> Delivers strictly opt-in rewarded videos in menus/debriefs when triggered by the user. Authorized seller record: <a href="/app-ads.txt">/app-ads.txt</a> (`pub-6168543532863298`).</li>
-        <li><strong>Render &amp; Redis Cloud Infrastructure:</strong> Operates the authoritative real-time WebSocket game engine over TLS 1.3 encryption.</li>
-        <li><strong>OpenStreetMap &amp; Overpass API:</strong> Serves map tiles and public civic landmark metadata (no personal handles or emails sent).</li>
-      </ul>
-
-      <h2>5. Children's Privacy (13+ Gate)</h2>
-      <div class="callout emerald">
-        <p>TOPA is strictly intended for users aged <strong>13 and older</strong>. We do not knowingly collect data from children under 13.</p>
-      </div>
       <p>
-        If a parent or guardian discovers a minor under 13 has registered an account, email <a href="mailto:abziloo.support@gmail.com">abziloo.support@gmail.com</a> for immediate permanent erasure.
+        During a multiplayer game, your location updates are shared only with authorized participants joined into the exact same private room code for that match.
       </p>
 
-      <h2>6. Rights, Revocation &amp; Data Deletion</h2>
+      <h2>4. Third-Party Services</h2>
+      <ul>
+        <li><strong>Google Play Services, Google Play Billing &amp; Firebase Auth:</strong> Provides sign-in, app updates, and secure in-app purchase processing under the <a href="https://policies.google.com/privacy" target="_blank" rel="noopener">Google Privacy Policy</a>.</li>
+        <li><strong>Google AdMob:</strong> Delivers optional opt-in rewarded ads in menus when selected by the user.</li>
+        <li><strong>Map &amp; Cloud Service Providers:</strong> Provides base map tiles, nearby public place lookups (without personal handles or emails), and encrypted real-time multiplayer hosting.</li>
+      </ul>
+
+      <h2>5. Children's Privacy (13+ Minimum Age)</h2>
+      <div class="callout emerald">
+        <p>TOPA is strictly intended for users aged <strong>13 years and older</strong>. We do not knowingly collect personal data from children under 13.</p>
+      </div>
       <p>
-        Revoke location or camera permissions anytime via Android: <code>Settings -&gt; Apps -&gt; TOPA -&gt; Permissions</code>.
-        To permanently delete your operative profile, Firebase login linkage, handle, and billing ledger record, visit our <a href="/data-deletion">Data Deletion Portal</a> or email <a href="mailto:abziloo.support@gmail.com">abziloo.support@gmail.com</a>. Requests are processed within <strong>30 days</strong>.
+        If a parent or guardian believes a minor under 13 has submitted information, contact <a href="mailto:abziloo.support@gmail.com">abziloo.support@gmail.com</a> for prompt deletion.
+      </p>
+
+      <h2>6. Your Rights &amp; Data Deletion</h2>
+      <ul>
+        <li><strong>Permission Control:</strong> Revoke Location or Camera access anytime in Android under <code>Settings -&gt; Apps -&gt; TOPA -&gt; Permissions</code>.</li>
+        <li><strong>Account &amp; Data Deletion:</strong> Submit a permanent erasure request at our <a href="/data-deletion">Data Deletion Portal</a> or by emailing <a href="mailto:abziloo.support@gmail.com">abziloo.support@gmail.com</a>. Verified requests are completed within <strong>30 calendar days</strong>.</li>
+      </ul>
+
+      <h2>7. Contact</h2>
+      <p>
+        Support &amp; Privacy Inquiries: <a href="mailto:abziloo.support@gmail.com">abziloo.support@gmail.com</a>
       </p>
     </article>
 
     <footer class="site-footer">
-      <div>© 2026 TOPA // COM.TAPAPO.GAME • <a href="mailto:abziloo.support@gmail.com">ABZILOO.SUPPORT@GMAIL.COM</a></div>
+      <div>© 2026 TOPA • COM.TAPAPO.GAME • <a href="mailto:abziloo.support@gmail.com">ABZILOO.SUPPORT@GMAIL.COM</a></div>
       <div class="site-footer-links">
-        <a href="/">Portal</a>
+        <a href="/">Home</a>
         <a href="/privacy">Privacy Policy</a>
         <a href="/terms">Terms of Service</a>
         <a href="/data-deletion">Data Deletion</a>

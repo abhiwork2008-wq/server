@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>TOPA — Account &amp; Data Deletion Portal</title>
+  <title>TOPA — Account &amp; Data Deletion</title>
   <meta name="description" content="Official Account and Data Deletion compliance portal for TOPA: The Real World Chase (com.tapapo.game)." />
   <link rel="icon" type="image/png" href="/assets/topa_icon.png" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -16,11 +16,11 @@
     <div class="top-nav-inner">
       <a class="nav-brand" href="/">
         <img src="/assets/topa_logo_white.png" alt="TOPA Logo" />
-        <span class="nav-tag">DATA ERASURE</span>
+        <span class="nav-tag">DATA DELETION</span>
       </a>
       <div class="nav-links">
-        <a class="nav-link" href="/">Portal</a>
-        <a class="nav-link" href="/privacy">Privacy</a>
+        <a class="nav-link" href="/">Home</a>
+        <a class="nav-link" href="/privacy">Privacy Policy</a>
         <a class="nav-link" href="/terms">Terms</a>
         <a class="nav-link active" href="/data-deletion">Data Deletion</a>
       </div>
@@ -34,29 +34,29 @@
         <span class="badge emerald">30-DAY SLA</span>
       </div>
       <p style="color:var(--text-muted); font-size:14px;">
-        Google Play User Data &amp; Account Deletion Portal for <code>com.tapapo.game</code>
+        Account &amp; User Data Erasure Portal for TOPA (<code>com.tapapo.game</code>)
       </p>
     </header>
 
     <article class="brutalist-card prose">
-      <h2>1. Data Removed Upon Erasure</h2>
+      <h2>1. Data Deleted Upon Request</h2>
       <p>
-        In accordance with Google Play Developer Policies and GDPR/CCPA rights, requesting deletion permanently erases:
+        In accordance with Google Play policies and privacy laws, requesting deletion permanently removes:
       </p>
       <ul>
-        <li><strong>Authentication Account:</strong> Your Firebase Authentication user record and linked Gmail/email identifier.</li>
-        <li><strong>Operative Identity:</strong> Callsign, claimed handle (e.g. <code>@ghost_runner</code>), avatar URL, and device handle binding.</li>
-        <li><strong>Entitlement Ledger:</strong> Server billing ledger records associated with your account handle/UID (active Google Play subscriptions should still be canceled directly inside Google Play Store).</li>
-        <li><strong>Match GPS Note:</strong> Active gameplay GPS coordinates are processed only in volatile RAM and discarded automatically when matches finish.</li>
+        <li><strong>Sign-In Account:</strong> Your authentication record and linked email address.</li>
+        <li><strong>Profile Information:</strong> Saved callsign, claimed user handle, and profile photo URL.</li>
+        <li><strong>Server Entitlement Records:</strong> Associated account credit/pass state (active Google Play subscriptions should still be canceled directly inside Google Play Store).</li>
+        <li><strong>Location Note:</strong> Gameplay GPS coordinates are not kept in persistent location histories.</li>
       </ul>
 
-      <h2>2. Prepare &amp; Dispatch Deletion Request</h2>
-      <p>Fill in your operative details below to generate an instant pre-formatted deletion dispatch email:</p>
+      <h2>2. Submit Deletion Request</h2>
+      <p>Enter your account details below to compose a deletion request to our support team:</p>
 
       <div class="brutalist-card" style="background:#090D16; padding:18px; margin:16px 0;">
         <div class="grid-2" style="gap:12px;">
           <div>
-            <label class="mono-label" style="color:var(--text-muted); display:block; margin-bottom:6px;">OPERATIVE HANDLE</label>
+            <label class="mono-label" style="color:var(--text-muted); display:block; margin-bottom:6px;">USER HANDLE</label>
             <input id="del-handle" class="tactical-input" type="text" placeholder="@your_handle" />
           </div>
           <div>
@@ -65,29 +65,29 @@
           </div>
         </div>
         <div style="margin-top:12px;">
-          <label class="mono-label" style="color:var(--text-muted); display:block; margin-bottom:6px;">CALLSIGN / NOTES (OPTIONAL)</label>
-          <input id="del-callsign" class="tactical-input" type="text" placeholder="Operative callsign" />
+          <label class="mono-label" style="color:var(--text-muted); display:block; margin-bottom:6px;">CALLSIGN (OPTIONAL)</label>
+          <input id="del-callsign" class="tactical-input" type="text" placeholder="Your callsign" />
         </div>
         <div style="display:flex; flex-wrap:wrap; gap:10px; margin-top:16px;">
           <a id="del-mailto-btn" class="btn" href="mailto:abziloo.support@gmail.com?subject=TOPA%20Account%20and%20Data%20Deletion%20Request">
             SEND DELETION EMAIL
           </a>
-          <button type="button" class="btn btn-secondary btn-sm" onclick="copyDeletionTemplate()">COPY REQUEST DETAILS</button>
+          <button type="button" class="btn btn-secondary btn-sm" onclick="copyDeletionTemplate()">COPY DETAILS</button>
         </div>
-        <div id="del-copy-status" class="mono-label" style="color:var(--emerald); margin-top:10px; display:none;">COPIED REQUEST TEXT TO CLIPBOARD</div>
+        <div id="del-copy-status" class="mono-label" style="color:var(--emerald); margin-top:10px; display:none;">COPIED TO CLIPBOARD</div>
       </div>
 
-      <h2>3. Processing Timeline &amp; Local Permission Revocation</h2>
+      <h2>3. Processing Timeline &amp; Sensor Permissions</h2>
       <p>
-        Verified requests are permanently processed within <strong>30 calendar days</strong>, followed by confirmation to your support email. You can also revoke sensors directly at any time via Android:
-        <code>Settings -&gt; Apps -&gt; TOPA -&gt; Permissions -&gt; Location -&gt; Don't allow</code>.
+        Verified requests are completed within <strong>30 calendar days</strong>, with confirmation sent to your email. You can also revoke Location or Camera permissions anytime under:
+        <code>Settings -&gt; Apps -&gt; TOPA -&gt; Permissions</code>.
       </p>
     </article>
 
     <footer class="site-footer">
-      <div>© 2026 TOPA // COM.TAPAPO.GAME • <a href="mailto:abziloo.support@gmail.com">ABZILOO.SUPPORT@GMAIL.COM</a></div>
+      <div>© 2026 TOPA • COM.TAPAPO.GAME • <a href="mailto:abziloo.support@gmail.com">ABZILOO.SUPPORT@GMAIL.COM</a></div>
       <div class="site-footer-links">
-        <a href="/">Portal</a>
+        <a href="/">Home</a>
         <a href="/privacy">Privacy Policy</a>
         <a href="/terms">Terms of Service</a>
         <a href="/data-deletion">Data Deletion</a>
@@ -98,19 +98,19 @@
 
   <script>
     function buildDeletionBody() {
-      const handle = document.getElementById('del-handle').value.trim() || '(not provided)';
-      const email = document.getElementById('del-email').value.trim() || '(not provided)';
-      const callsign = document.getElementById('del-callsign').value.trim() || '(not provided)';
+      var handle = document.getElementById('del-handle').value.trim() || '(not provided)';
+      var email = document.getElementById('del-email').value.trim() || '(not provided)';
+      var callsign = document.getElementById('del-callsign').value.trim() || '(not provided)';
       return (
-        'Please permanently delete my TOPA (com.tapapo.game) operative account and associated server records.\n\n' +
-        'Operative Handle: ' + handle + '\n' +
+        'Please permanently delete my TOPA (com.tapapo.game) account and associated data.\n\n' +
+        'User Handle: ' + handle + '\n' +
         'Registered Email: ' + email + '\n' +
         'Callsign: ' + callsign + '\n'
       );
     }
 
     function updateMailtoHref() {
-      const link = document.getElementById('del-mailto-btn');
+      var link = document.getElementById('del-mailto-btn');
       link.href =
         'mailto:abziloo.support@gmail.com?subject=' +
         encodeURIComponent('TOPA Account and Data Deletion Request') +
@@ -119,7 +119,7 @@
     }
 
     function copyDeletionTemplate() {
-      const text = 'To: abziloo.support@gmail.com\nSubject: TOPA Account and Data Deletion Request\n\n' + buildDeletionBody();
+      var text = 'To: abziloo.support@gmail.com\nSubject: TOPA Account and Data Deletion Request\n\n' + buildDeletionBody();
       if (navigator.clipboard && navigator.clipboard.writeText) {
         navigator.clipboard.writeText(text).then(function () {
           document.getElementById('del-copy-status').style.display = 'block';

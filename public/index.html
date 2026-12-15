@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>TOPA — Authoritative GPS Telemetry &amp; Tactical Chase Server</title>
-  <meta name="description" content="Official server portal, real-time sector diagnostics, architecture telemetry, and compliance hub for TOPA: The Real World Chase (com.tapapo.game)." />
+  <title>TOPA — The Real World Chase</title>
+  <meta name="description" content="TOPA: The Real World Chase (com.tapapo.game) — Real-world outdoor tactical GPS chase, stealth tag, and waypoint dash on Android." />
   <link rel="icon" type="image/png" href="/assets/topa_icon.png" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -21,20 +21,20 @@
     }
     .hero-grid {
       display: grid;
-      grid-template-columns: 1.4fr 0.9fr;
+      grid-template-columns: 1.35fr 0.9fr;
       gap: 24px;
       align-items: end;
     }
     .hero-title {
-      font-size: clamp(44px, 7vw, 76px);
+      font-size: clamp(46px, 7vw, 78px);
       color: #FFFFFF;
-      margin-bottom: 8px;
+      margin-bottom: 10px;
     }
     .hero-sub {
-      color: rgba(255, 255, 255, 0.94);
+      color: rgba(255, 255, 255, 0.95);
       font-size: 16px;
       font-weight: 600;
-      max-width: 600px;
+      max-width: 560px;
       line-height: 1.45;
     }
     .hero-actions {
@@ -42,20 +42,6 @@
       flex-wrap: wrap;
       gap: 10px;
       margin-top: 20px;
-    }
-    .telemetry-tile {
-      background: #090D16;
-      border: 1.5px solid var(--border);
-      padding: 14px;
-      clip-path: polygon(0 0, 100% 0, 100% calc(100% - 10px), calc(100% - 10px) 100%, 0 100%);
-    }
-    .telemetry-val {
-      font-family: 'Bebas Neue', sans-serif;
-      font-size: 32px;
-      letter-spacing: 1px;
-      line-height: 1;
-      color: #FFFFFF;
-      margin-top: 6px;
     }
     .section-header {
       display: flex;
@@ -71,32 +57,18 @@
       letter-spacing: 1.5px;
       color: #FFFFFF;
     }
-    .code-output {
-      margin-top: 12px;
-      background: #060910;
-      border: 1px solid var(--border);
-      padding: 12px;
-      font-family: 'JetBrains Mono', monospace;
-      font-size: 11.5px;
-      color: #CBD5E1;
-      white-space: pre-wrap;
-      word-break: break-word;
-      min-height: 82px;
-      max-height: 220px;
-      overflow-y: auto;
-    }
-    .spec-list {
+    .feature-list {
       list-style: none;
       margin-top: 10px;
     }
-    .spec-list li {
+    .feature-list li {
       position: relative;
       padding-left: 16px;
-      font-size: 13px;
+      font-size: 13.5px;
       color: #CBD5E1;
       margin-bottom: 7px;
     }
-    .spec-list li::before {
+    .feature-list li::before {
       content: "■";
       position: absolute;
       left: 0;
@@ -104,7 +76,7 @@
       color: var(--orange);
       font-size: 10px;
     }
-    .tier-badge-row {
+    .badge-row {
       display: flex;
       align-items: center;
       justify-content: space-between;
@@ -121,12 +93,12 @@
     <div class="top-nav-inner">
       <a class="nav-brand" href="/">
         <img src="/assets/topa_logo_white.png" alt="TOPA Logo" />
-        <span class="nav-tag">SERVER CORE</span>
+        <span class="nav-tag">OFFICIAL</span>
       </a>
       <div class="nav-links">
-        <a class="nav-link active" href="/">Overview</a>
-        <a class="nav-link" href="#diagnostics">Diagnostics</a>
-        <a class="nav-link" href="/privacy">Privacy</a>
+        <a class="nav-link active" href="/">Home</a>
+        <a class="nav-link" href="#modes">Game Modes</a>
+        <a class="nav-link" href="/privacy">Privacy Policy</a>
         <a class="nav-link" href="/terms">Terms</a>
         <a class="nav-link" href="/data-deletion">Data Deletion</a>
       </div>
@@ -134,224 +106,122 @@
   </nav>
 
   <main class="container">
-    <!-- TOPA HERO CHASSIS -->
+    <!-- TOPA HERO PANEL -->
     <section class="hero-panel">
       <div class="hero-top">
         <span class="badge dark">
-          <span id="hero-status-dot" class="pulse-dot"></span>
-          <span id="hero-status-label">CHECKING TELEMETRY...</span>
+          <span id="status-dot" class="pulse-dot"></span>
+          <span id="status-text">SERVICE: CHECKING</span>
         </span>
-        <span class="badge dark">PACKAGE // COM.TAPAPO.GAME</span>
+        <span class="badge dark">ANDROID • COM.TAPAPO.GAME</span>
       </div>
 
       <div class="hero-grid">
         <div>
-          <h1 class="hero-title display-font">THE REAL WORLD CHASE.<br />SERVER ENGINE.</h1>
+          <h1 class="hero-title display-font">THE REAL WORLD CHASE.</h1>
           <p class="hero-sub">
-            Authoritative Socket.IO + Redis telemetry engine powering asymmetric stealth hunts,
-            waypoint dashes, real-time kinematic anti-cheat, and encrypted sector rooms.
+            Outsmart, outhide, outlast. Turn parks, neighborhoods, and city blocks into an active
+            real-world outdoor GPS chase with friends.
           </p>
           <div class="hero-actions">
             <a class="btn" style="background:#090D16; border-color:#FFFFFF;" href="https://play.google.com/store/apps/details?id=com.tapapo.game" target="_blank" rel="noopener">
-              GET TOPA ON GOOGLE PLAY
+              GET ON GOOGLE PLAY
             </a>
-            <a class="btn btn-secondary" style="background:rgba(9,13,22,0.72); border-color:#FFFFFF;" href="#diagnostics">
-              LIVE NODE DIAGNOSTICS
+            <a class="btn btn-secondary" style="background:rgba(9,13,22,0.72); border-color:#FFFFFF;" href="/privacy">
+              PRIVACY &amp; SAFETY
             </a>
           </div>
         </div>
 
-        <div class="brutalist-card" style="background:rgba(9,13,22,0.88); border-color:#FFFFFF; padding:18px;">
-          <div class="mono-label" style="color:var(--orange); margin-bottom:10px;">// ACTIVE TRANSPORT SPECS</div>
-          <div style="display:grid; gap:8px; font-family:'JetBrains Mono',monospace; font-size:12px;">
-            <div style="display:flex; justify-content:space-between; border-bottom:1px solid var(--border); padding-bottom:6px;">
-              <span style="color:var(--text-muted);">PROTOCOL</span>
-              <span>TLS 1.3 / WSS</span>
-            </div>
-            <div style="display:flex; justify-content:space-between; border-bottom:1px solid var(--border); padding-bottom:6px;">
-              <span style="color:var(--text-muted);">STATE STORE</span>
-              <span>REDIS (864,000s TTL)</span>
-            </div>
-            <div style="display:flex; justify-content:space-between; border-bottom:1px solid var(--border); padding-bottom:6px;">
-              <span style="color:var(--text-muted);">SPEED GUARD</span>
-              <span>6.7 m/s (24.1 km/h)</span>
-            </div>
-            <div style="display:flex; justify-content:space-between;">
-              <span style="color:var(--text-muted);">TAG VERIFY</span>
-              <span>5.0m + 3.0s HOLD</span>
-            </div>
-          </div>
+        <div class="brutalist-card" style="background:rgba(9,13,22,0.90); border-color:#FFFFFF; padding:18px;">
+          <div class="mono-label" style="color:var(--orange); margin-bottom:10px;">// PLAY HIGHLIGHTS</div>
+          <ul class="feature-list" style="margin-top:0;">
+            <li><strong>Free to Join:</strong> Enter any friend's room code or invite link for free.</li>
+            <li><strong>Solo Mode Free:</strong> Practice Waypoint Dash routes anytime at zero cost.</li>
+            <li><strong>Privacy First:</strong> Foreground GPS only during active matches.</li>
+            <li><strong>Age 13+ Rated:</strong> Fair-play outdoor movement game on foot.</li>
+          </ul>
         </div>
       </div>
     </section>
 
-    <!-- REAL-TIME NODE TELEMETRY STRIP -->
-    <section class="grid-4">
-      <div class="telemetry-tile">
-        <div class="mono-label" style="color:var(--text-muted);">NODE STATUS</div>
-        <div id="metric-health" class="telemetry-val" style="color:var(--emerald);">PROBING...</div>
-      </div>
-      <div class="telemetry-tile">
-        <div class="mono-label" style="color:var(--text-muted);">ROUND-TRIP PING</div>
-        <div id="metric-rtt" class="telemetry-val" style="color:var(--orange);">-- ms</div>
-      </div>
-      <div class="telemetry-tile">
-        <div class="mono-label" style="color:var(--text-muted);">ROOM TTL POLICY</div>
-        <div id="metric-ttl" class="telemetry-val">10 DAYS</div>
-      </div>
-      <div class="telemetry-tile">
-        <div class="mono-label" style="color:var(--text-muted);">MAX ARENA CAPACITY</div>
-        <div class="telemetry-val" style="color:var(--sky);">20 / 50 PRO</div>
-      </div>
-    </section>
-
-    <!-- LIVE INTERACTIVE DIAGNOSTICS -->
-    <div id="diagnostics" class="section-header">
-      <h2 class="section-title">// LIVE SERVER DIAGNOSTICS CONSOLE</h2>
-      <button type="button" class="btn btn-sm" onclick="probeServer()">RE-PING NODE</button>
+    <!-- GAME MODES -->
+    <div id="modes" class="section-header">
+      <h2 class="section-title">// CORE GAMEPLAY MODES</h2>
+      <span class="badge">ANDROID APP</span>
     </div>
 
-    <section class="grid-2">
-      <!-- ROOM INSPECTOR -->
+    <section class="grid-3">
       <div class="brutalist-card accent-orange">
-        <div class="tier-badge-row">
-          <span class="mono-label" style="color:var(--orange);">SECTOR STATE INSPECTOR</span>
-          <span class="badge">GET /API/ROOMS/:ID</span>
+        <div class="badge-row">
+          <span class="mono-label" style="color:var(--orange);">01 // STEALTH HUNT</span>
+          <span class="badge">MULTIPLAYER</span>
         </div>
-        <p style="font-size:13px; color:var(--text-muted); margin-bottom:12px;">
-          Query any active 6-character sector room code from Redis without transmitting GPS coordinates.
+        <p style="font-size:13.5px; color:#CBD5E1;">
+          Hunters pursue Runners inside a live shrinking play zone with timed tactical radar pulses,
+          custom finger-traced boundaries, and close-range tag confirmation.
         </p>
-        <div style="display:flex; gap:8px;">
-          <input id="room-code-input" class="tactical-input" type="text" maxlength="8" placeholder="ENTER 6-CHAR CODE (E.G. XR7B9P)" style="text-transform:uppercase;" />
-          <button type="button" class="btn btn-sm" style="white-space:nowrap;" onclick="inspectRoom()">QUERY</button>
-        </div>
-        <pre id="room-output" class="code-output">Awaiting sector code query...</pre>
       </div>
 
-      <!-- HANDLE & HEALTH TELEMETRY -->
+      <div class="brutalist-card accent-emerald">
+        <div class="badge-row">
+          <span class="mono-label" style="color:var(--emerald);">02 // WAYPOINT DASH</span>
+          <span class="badge emerald">SOLO &amp; SQUAD</span>
+        </div>
+        <p style="font-size:13.5px; color:#CBD5E1;">
+          Race to public civic checkpoints around your area, verify arrival with on-demand photos,
+          and compare distance, pace, and finish splits.
+        </p>
+      </div>
+
       <div class="brutalist-card accent-sky">
-        <div class="tier-badge-row">
-          <span class="mono-label" style="color:var(--sky);">OPERATIVE HANDLE &amp; HEALTH CHECK</span>
-          <span class="badge sky">/API/USERS/CHECK-HANDLE</span>
+        <div class="badge-row">
+          <span class="mono-label" style="color:var(--sky);">03 // PLAY LOG &amp; RECAPS</span>
+          <span class="badge sky">SHARE CARDS</span>
         </div>
-        <p style="font-size:13px; color:var(--text-muted); margin-bottom:12px;">
-          Check handle availability in real time or inspect authoritative server clock synchronization.
+        <p style="font-size:13.5px; color:#CBD5E1;">
+          Review your match history directly on your device and export clean tactical recap cards or
+          optional route files after each session.
         </p>
-        <div style="display:flex; gap:8px;">
-          <input id="handle-input" class="tactical-input" type="text" maxlength="24" placeholder="@operative_handle" />
-          <button type="button" class="btn btn-sm" style="background:var(--sky); color:#090D16; border-color:#FFFFFF; white-space:nowrap;" onclick="checkHandle()">VERIFY</button>
-        </div>
-        <pre id="health-output" class="code-output">Connecting to /health endpoint...</pre>
       </div>
     </section>
 
-    <!-- AUTHORITATIVE ENGINE MODULES -->
+    <!-- STORE COMPLIANCE & SUPPORT PORTAL -->
     <div class="section-header">
-      <h2 class="section-title">// AUTHORITATIVE ARCHITECTURE MODULES</h2>
-      <span class="badge emerald">PRODUCTION TELEMETRY</span>
+      <h2 class="section-title">// STORE COMPLIANCE &amp; SUPPORT</h2>
+      <span class="badge emerald">GOOGLE PLAY VERIFIED</span>
     </div>
 
-    <section class="grid-2">
-      <div class="brutalist-card">
-        <div class="tier-badge-row">
-          <span class="mono-label" style="color:var(--orange);">01 // ASYMMETRIC VISIBILITY MULTIPLEXER</span>
-          <span class="badge">STEALTH CORE</span>
-        </div>
-        <p style="font-size:13.5px; color:#CBD5E1;">
-          Prevents client-side radar sniffing by filtering telemetry sockets at the server layer before any frame reaches mobile clients:
-        </p>
-        <ul class="spec-list">
-          <li><strong>Runner Isolation:</strong> Allied Runners receive live peer streams; Hunter locations stay dark.</li>
-          <li><strong>Hunter Snapshot Buffer:</strong> Hunters only receive buffered Runner snapshots on configured intervals (<code>180s</code> default).</li>
-          <li><strong>Boundary Breach Telemetry:</strong> Stepping outside safe-zone geometry streams real-time alerts until re-entry.</li>
-        </ul>
-      </div>
-
-      <div class="brutalist-card">
-        <div class="tier-badge-row">
-          <span class="mono-label" style="color:var(--emerald);">02 // KINEMATIC &amp; GEOFENCE VALIDATION</span>
-          <span class="badge emerald">ANTI-CHEAT</span>
-        </div>
-        <p style="font-size:13.5px; color:#CBD5E1;">
-          Server-computed geodesic verification enforces fair physical foot-chase rules across arbitrary terrain:
-        </p>
-        <ul class="spec-list">
-          <li><strong>Velocity Guard:</strong> Haversine speed verification flags motorized travel above <code>6.7 m/s</code> and mock GPS injection.</li>
-          <li><strong>Circular &amp; Polygon Arenas:</strong> Ray-casting containment checks arbitrary finger-traced zone hulls plus 4 shrinking phases.</li>
-          <li><strong>Public Waypoint Synthesis:</strong> Queries public plazas, pedestrian crossings, and park walkways via OpenStreetMap Overpass.</li>
-        </ul>
-      </div>
-
-      <div class="brutalist-card">
-        <div class="tier-badge-row">
-          <span class="mono-label" style="color:var(--sky);">03 // EPHEMERAL PRIVACY INFRASTRUCTURE</span>
-          <span class="badge sky">ZERO-RETENTION GPS</span>
-        </div>
-        <p style="font-size:13.5px; color:#CBD5E1;">
-          Designed specifically around real-world athlete privacy and Google Play Location Policy compliance:
-        </p>
-        <ul class="spec-list">
-          <li><strong>Volatile Memory Only:</strong> Active match coordinates live solely in Redis/RAM for match mechanics—no historical tracking DB.</li>
-          <li><strong>Foreground Location Scope:</strong> Telemetry halts cleanly when the match ends or the app closes.</li>
-          <li><strong>Automatic Room Expiration:</strong> Ephemeral Redis room keys self-destruct cleanly after completion or TTL expiry.</li>
-        </ul>
-      </div>
-
-      <div class="brutalist-card">
-        <div class="tier-badge-row">
-          <span class="mono-label" style="color:var(--orange);">04 // FAIR-PLAY MONETIZATION &amp; VERIFICATION</span>
-          <span class="badge">PLAY BILLING V3</span>
-        </div>
-        <p style="font-size:13.5px; color:#CBD5E1;">
-          Zero pay-to-win advantages—infrastructure costs are covered fairly while keeping Solo &amp; Joiners 100% free:
-        </p>
-        <ul class="spec-list">
-          <li><strong>Starter &amp; Free Tiers:</strong> Every new account includes 3 starter host credits; Solo Waypoint Dash &amp; joining friends stay free.</li>
-          <li><strong>Server Purchase Verification:</strong> Validates Google Play purchase tokens &amp; <code>TOPA COMMANDER</code> (50-player) entitlements server-side.</li>
-          <li><strong>AdMob Verification:</strong> Authorized seller record published cleanly at <a href="/app-ads.txt">/app-ads.txt</a>.</li>
-        </ul>
-      </div>
-    </section>
-
-    <!-- COMPLIANCE & ENDPOINTS FOOTER CARD -->
-    <div class="section-header">
-      <h2 class="section-title">// PUBLIC ENDPOINTS &amp; COMPLIANCE PORTAL</h2>
-      <span class="badge dark">24/7 VERIFIED</span>
-    </div>
-
-    <section class="brutalist-card accent-emerald">
-      <div class="grid-3">
+    <section class="brutalist-card">
+      <div class="grid-2" style="gap:18px;">
         <div>
-          <div class="mono-label" style="color:var(--emerald); margin-bottom:6px;">PRIVACY POLICY</div>
-          <p style="font-size:13px; color:var(--text-muted); margin-bottom:10px;">
-            Full disclosure of foreground GPS usage, Firebase Auth, Play Billing, and opt-in rewarded ads.
+          <div class="mono-label" style="color:var(--orange); margin-bottom:6px;">PRIVACY, TERMS &amp; DATA DELETION</div>
+          <p style="font-size:13.5px; color:var(--text-muted); margin-bottom:14px;">
+            Official compliance documentation for Google Play Store (<code>com.tapapo.game</code>) and user privacy rights:
           </p>
-          <a class="btn btn-sm btn-secondary" href="/privacy">OPEN PRIVACY POLICY</a>
+          <div style="display:flex; flex-wrap:wrap; gap:8px;">
+            <a class="btn btn-sm" href="/privacy">PRIVACY POLICY</a>
+            <a class="btn btn-sm btn-secondary" href="/terms">TERMS OF SERVICE</a>
+            <a class="btn btn-sm btn-secondary" href="/data-deletion">DATA DELETION</a>
+          </div>
         </div>
-        <div>
-          <div class="mono-label" style="color:var(--orange); margin-bottom:6px;">DATA DELETION PORTAL</div>
-          <p style="font-size:13px; color:var(--text-muted); margin-bottom:10px;">
-            Self-service deletion dispatch for accounts, handles, and authentication credentials.
-          </p>
-          <a class="btn btn-sm btn-secondary" href="/data-deletion">OPEN DELETION PORTAL</a>
-        </div>
-        <div>
-          <div class="mono-label" style="color:var(--sky); margin-bottom:6px;">TERMS &amp; APP-ADS.TXT</div>
-          <p style="font-size:13px; color:var(--text-muted); margin-bottom:10px;">
-            Ground rules (13+), physical safety terms, and AdMob authorized seller manifest.
-          </p>
-          <div style="display:flex; gap:8px; flex-wrap:wrap;">
-            <a class="btn btn-sm btn-secondary" href="/terms">TERMS</a>
-            <a class="btn btn-sm btn-secondary" href="/app-ads.txt">APP-ADS.TXT</a>
+
+        <div style="background:#090D16; border:1px solid var(--border); padding:16px;">
+          <div class="mono-label" style="color:var(--emerald); margin-bottom:8px;">// DEVELOPER &amp; STORE DETAILS</div>
+          <div style="font-family:'JetBrains Mono',monospace; font-size:12px; color:#CBD5E1; display:grid; gap:6px;">
+            <div><strong style="color:#FFF;">Application:</strong> TOPA: The Real World Chase</div>
+            <div><strong style="color:#FFF;">Package ID:</strong> com.tapapo.game</div>
+            <div><strong style="color:#FFF;">Support Email:</strong> <a href="mailto:abziloo.support@gmail.com">abziloo.support@gmail.com</a></div>
+            <div><strong style="color:#FFF;">Authorized Sellers:</strong> <a href="/app-ads.txt">/app-ads.txt</a></div>
           </div>
         </div>
       </div>
     </section>
 
     <footer class="site-footer">
-      <div>© 2026 TOPA // COM.TAPAPO.GAME • SUPPORT: <a href="mailto:abziloo.support@gmail.com">ABZILOO.SUPPORT@GMAIL.COM</a></div>
+      <div>© 2026 TOPA • COM.TAPAPO.GAME • <a href="mailto:abziloo.support@gmail.com">ABZILOO.SUPPORT@GMAIL.COM</a></div>
       <div class="site-footer-links">
-        <a href="/">Portal</a>
+        <a href="/">Home</a>
         <a href="/privacy">Privacy Policy</a>
         <a href="/terms">Terms of Service</a>
         <a href="/data-deletion">Data Deletion</a>
@@ -361,97 +231,22 @@
   </main>
 
   <script>
-    async function probeServer() {
-      const dot = document.getElementById('hero-status-dot');
-      const heroLabel = document.getElementById('hero-status-label');
-      const healthMetric = document.getElementById('metric-health');
-      const rttMetric = document.getElementById('metric-rtt');
-      const ttlMetric = document.getElementById('metric-ttl');
-      const healthOut = document.getElementById('health-output');
-
-      const started = performance.now();
-      try {
-        const [pingRes, healthRes] = await Promise.all([
-          fetch('/ping', { cache: 'no-store' }),
-          fetch('/health', { cache: 'no-store' })
-        ]);
-        const rtt = Math.round(performance.now() - started);
-        const pingData = await pingRes.json();
-        const healthData = await healthRes.json();
-
-        dot.classList.remove('offline');
-        heroLabel.textContent = 'SYSTEM ONLINE • ' + rtt + 'MS RTT';
-        healthMetric.textContent = (healthData.status || 'OK').toUpperCase();
-        healthMetric.style.color = 'var(--emerald)';
-        rttMetric.textContent = rtt + ' ms';
-        ttlMetric.textContent = '864,000s';
-        healthOut.textContent = JSON.stringify({ ping: pingData, health: healthData }, null, 2);
-      } catch (err) {
-        dot.classList.add('offline');
-        heroLabel.textContent = 'NODE UNREACHABLE';
-        healthMetric.textContent = 'OFFLINE';
-        healthMetric.style.color = 'var(--crimson)';
-        healthOut.textContent = 'Diagnostic fetch error: ' + err.message;
-      }
-    }
-
-    async function inspectRoom() {
-      const raw = document.getElementById('room-code-input').value.trim().toUpperCase();
-      const out = document.getElementById('room-output');
-      if (!raw) {
-        out.textContent = 'Enter a 6-character sector room code first (e.g. XR7B9P).';
-        return;
-      }
-      out.textContent = 'Querying sector ' + raw + '...';
-      try {
-        const res = await fetch('/api/rooms/' + encodeURIComponent(raw), { cache: 'no-store' });
-        const data = await res.json();
-        if (!res.ok) {
-          out.textContent = JSON.stringify(data, null, 2);
-          return;
+    fetch('/ping', { cache: 'no-store' })
+      .then(function (r) {
+        var dot = document.getElementById('status-dot');
+        var label = document.getElementById('status-text');
+        if (r.ok) {
+          dot.classList.remove('offline');
+          label.textContent = 'SERVICE: ONLINE';
+        } else {
+          dot.classList.add('offline');
+          label.textContent = 'SERVICE: UNAVAILABLE';
         }
-        const room = data.room || {};
-        const players = Object.keys(room.players || {}).length;
-        const summary = {
-          roomId: room.roomId,
-          status: room.status,
-          mode: room.config && (room.config.mode || room.config.gameMode),
-          playersConnected: players,
-          maxPlayersLimit: room.config && (room.config.maxPlayers || 20),
-          hostTier: room.config && (room.config.hostTier || 'STANDARD'),
-          ttlSecondsRemaining: data.ttlSecondsRemaining
-        };
-        out.textContent = JSON.stringify(summary, null, 2);
-      } catch (err) {
-        out.textContent = 'Room query failed: ' + err.message;
-      }
-    }
-
-    async function checkHandle() {
-      const raw = document.getElementById('handle-input').value.trim();
-      const out = document.getElementById('health-output');
-      if (!raw) {
-        out.textContent = 'Enter a handle (e.g. @ghost_runner) to check Redis availability.';
-        return;
-      }
-      out.textContent = 'Checking handle registry...';
-      try {
-        const res = await fetch('/api/users/check-handle?handle=' + encodeURIComponent(raw), { cache: 'no-store' });
-        const data = await res.json();
-        out.textContent = JSON.stringify(data, null, 2);
-      } catch (err) {
-        out.textContent = 'Handle query failed: ' + err.message;
-      }
-    }
-
-    document.getElementById('room-code-input').addEventListener('keydown', function (e) {
-      if (e.key === 'Enter') inspectRoom();
-    });
-    document.getElementById('handle-input').addEventListener('keydown', function (e) {
-      if (e.key === 'Enter') checkHandle();
-    });
-
-    probeServer();
+      })
+      .catch(function () {
+        document.getElementById('status-dot').classList.add('offline');
+        document.getElementById('status-text').textContent = 'SERVICE: OFFLINE';
+      });
   </script>
 </body>
 </html>

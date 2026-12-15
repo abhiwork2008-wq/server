@@ -40,11 +40,7 @@ app.get('/app-ads.txt', (_req: Request, res: Response) => {
 
 // Lightweight ping endpoint for keepalive and connection testing
 app.get('/ping', (_req: Request, res: Response) => {
-  res.status(200).json({
-    status: 'pong',
-    timestamp: Date.now(),
-    service: 'topa-authoritative-server',
-  });
+  res.status(200).json({ status: 'pong' });
 });
 
 // Check if a unique user ID handle is available
@@ -203,33 +199,32 @@ app.get('/data-deletion', (_req: Request, res: Response) => {
   res.sendFile(path.join(__dirname, '../public/data-deletion.html'));
 });
 
-// Health check endpoint
+// Health check endpoint (minimal status only, no internal config metadata)
 app.get('/health', async (_req: Request, res: Response) => {
-  res.json({
-    status: 'ok',
-    serverTime: new Date().toISOString(),
-    redisTTLPolicy: `${REDIS_ROOM_TTL_SECONDS}s (10 days)`,
-  });
+  res.json({ status: 'ok' });
 });
 
-// REST endpoint to inspect room status directly from Redis
+// Room inspection endpoint disabled publicly to prevent unauthorized player roster/GPS exposure
 app.get('/api/rooms/:roomId', async (req: Request, res: Response) => {
+  const adminKey = process.env.ADMIN_DIAGNOSTICS_KEY;
+  if (!adminKey || req.headers['x-admin-key'] !== adminKey) {
+    res.status(403).json({ error: 'Restricted endpoint' });
+    return;
+  }
   try {
     const rawRoomId = req.params.roomId;
     const roomId = (Array.isArray(rawRoomId) ? rawRoomId[0] : String(rawRoomId)).toUpperCase();
     const room = await roomStore.getRoom(roomId);
     if (!room) {
-      res.status(404).json({ error: `Room ${roomId} not found or expired` });
+      res.status(404).json({ error: 'Room not found or expired' });
       return;
     }
 
     const ttl = await roomStore.getRoomTTL(roomId);
-
     res.json({
-      room: {
-        ...room,
-        players: Object.fromEntries(room.players),
-      },
+      roomId: room.roomId,
+      status: room.status,
+      playerCount: room.players.size,
       ttlSecondsRemaining: ttl,
     });
   } catch (err: any) {
