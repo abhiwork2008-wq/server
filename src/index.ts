@@ -141,96 +141,48 @@ app.post('/api/billing/rewarded-ad', async (req: Request, res: Response) => {
 // Match invite deep link landing page
 app.get('/join/:roomId', (req: Request, res: Response) => {
   const rawRoomId = req.params.roomId;
-  const roomId = (Array.isArray(rawRoomId) ? rawRoomId[0] : String(rawRoomId)).toUpperCase();
+  const roomId = (Array.isArray(rawRoomId) ? rawRoomId[0] : String(rawRoomId))
+    .toUpperCase()
+    .replace(/[^A-Z0-9_-]/g, '')
+    .slice(0, 12);
   res.setHeader('Content-Type', 'text/html');
   res.send(`<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Join TOPA Match - Sector ${roomId}</title>
-  <style>
-    * { box-sizing: border-box; }
-    body {
-      background: #0A0F1E;
-      color: #FFFFFF;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, monospace;
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      justify-content: center;
-      min-height: 100vh;
-      margin: 0;
-      padding: 24px;
-      text-align: center;
-    }
-    .badge {
-      background: #E63946;
-      color: #FFF;
-      font-weight: 900;
-      padding: 4px 12px;
-      letter-spacing: 2px;
-      font-size: 11px;
-      margin-bottom: 16px;
-      display: inline-block;
-    }
-    h1 {
-      margin: 0 0 10px 0;
-      font-size: 32px;
-      font-weight: 900;
-      letter-spacing: -0.5px;
-    }
-    p {
-      color: #8D99AE;
-      font-size: 14px;
-      max-width: 320px;
-      line-height: 1.5;
-      margin: 0 auto;
-    }
-    .code-box {
-      background: #000000;
-      border: 2px solid #E63946;
-      padding: 16px 28px;
-      font-size: 40px;
-      font-weight: 900;
-      letter-spacing: 6px;
-      color: #FFF;
-      margin: 24px 0;
-      font-family: monospace;
-    }
-    .btn {
-      background: #E63946;
-      color: #FFF;
-      text-decoration: none;
-      font-weight: 900;
-      padding: 16px 32px;
-      font-size: 15px;
-      display: inline-block;
-      letter-spacing: 1.2px;
-      border: 2px solid #000;
-      cursor: pointer;
-    }
-    .subtext {
-      margin-top: 24px;
-      font-size: 12px;
-      color: #6C757D;
-    }
-  </style>
+  <title>Join TOPA Match — Sector ${roomId}</title>
+  <link rel="icon" type="image/png" href="/assets/topa_icon.png">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Bebas+Neue&family=JetBrains+Mono:wght@600;800&family=Space+Grotesk:wght@400;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/styles/topa-cyber.css">
   <script>
-    // Attempt automatic app launch via custom scheme
     setTimeout(function() {
       window.location.href = "tapapo://join/" + encodeURIComponent("${roomId}");
-    }, 150);
+    }, 180);
   </script>
 </head>
-<body>
-  <div class="badge">MATCH INVITE</div>
-  <h1>TOPA</h1>
-  <p>You've been invited to join an authoritative tactical stealth match.</p>
-  <div class="code-box">${roomId}</div>
-  <a class="btn" href="tapapo://join/${roomId}">LAUNCH TOPA APP</a>
-  <div class="subtext">
-    If the app doesn't open automatically, install TOPA and enter sector code <b>${roomId}</b>.
+<body style="display:flex; align-items:center; justify-content:center; min-height:100vh; padding:20px;">
+  <div class="brutalist-card accent-orange" style="max-width:440px; width:100%; text-align:center; padding:30px 24px;">
+    <img src="/assets/topa_logo_white.png" alt="TOPA" style="height:34px; margin:0 auto 14px; display:block;" />
+    <span class="badge" style="margin-bottom:14px;">ACTIVE SECTOR INVITE</span>
+    <h1 class="display-font" style="font-size:36px; color:#FFF; margin-bottom:8px;">INFILTRATE ARENA</h1>
+    <p style="font-size:13.5px; color:var(--text-muted); margin-bottom:20px;">
+      You've been invited to join an outdoor GPS chase on TOPA. Joining a match is 100% free.
+    </p>
+    <div style="background:#090D16; border:2px solid var(--orange); padding:16px 20px; font-family:'JetBrains Mono',monospace; font-size:38px; font-weight:800; letter-spacing:6px; color:#FFF; margin-bottom:22px;">
+      ${roomId}
+    </div>
+    <div style="display:flex; flex-direction:column; gap:10px;">
+      <a class="btn" href="tapapo://join/${roomId}">LAUNCH TOPA APP</a>
+      <a class="btn btn-secondary btn-sm" href="https://play.google.com/store/apps/details?id=com.tapapo.game" target="_blank" rel="noopener">
+        INSTALL TOPA ON GOOGLE PLAY
+      </a>
+    </div>
+    <p style="margin-top:18px; font-family:'JetBrains Mono',monospace; font-size:11px; color:var(--text-dim);">
+      Open TOPA and tap Join a Game -&gt; enter code <strong style="color:#FFF;">${roomId}</strong>.
+    </p>
   </div>
 </body>
 </html>`);
