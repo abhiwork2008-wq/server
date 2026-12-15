@@ -10,7 +10,8 @@
     "test:store": "tsx src/test-store.ts",
     "test:socket": "tsx src/test-socket-integration.ts",
     "test:location": "tsx src/test-location-multiplexer.ts",
-    "test:edge": "tsx src/test-edge-cases.ts"
+    "test:edge": "tsx src/test-edge-cases.ts",
+    "test:billing": "tsx src/test-billing.ts"
   },
   "keywords": [
     "game-server",

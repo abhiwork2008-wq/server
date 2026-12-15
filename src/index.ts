@@ -4,6 +4,7 @@ import { Server as SocketIOServer } from 'socket.io';
 import dotenv from 'dotenv';
 import { registerSocketHandlers } from './socket/gameSocket';
 import { roomStore } from './services/roomStore';
+import { billingService } from './services/billingService';
 import { getRedisClient } from './services/redis';
 import { REDIS_ROOM_TTL_SECONDS } from './types/game.types';
 
@@ -23,6 +24,18 @@ app.use(express.static(path.join(__dirname, '../public'), { dotfiles: 'allow' })
 app.get('/.well-known/assetlinks.json', (_req: Request, res: Response) => {
   res.setHeader('Content-Type', 'application/json');
   res.sendFile(path.resolve(__dirname, '../public/.well-known/assetlinks.json'));
+});
+
+// Authorized Digital Sellers for Mobile Apps (Google AdMob app-ads.txt)
+app.get('/app-ads.txt', (_req: Request, res: Response) => {
+  res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+  res.sendFile(path.resolve(__dirname, '../public/app-ads.txt'));
+});
+
+// Authorized Digital Sellers for Mobile Apps (Google AdMob app-ads.txt)
+app.get('/app-ads.txt', (_req: Request, res: Response) => {
+  res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+  res.sendFile(path.resolve(__dirname, '../public/app-ads.txt'));
 });
 
 // Lightweight ping endpoint for keepalive and connection testing
@@ -68,6 +81,58 @@ app.post('/api/users/claim-handle', async (req: Request, res: Response) => {
     const normalized = `@${clean}`;
     const result = await roomStore.claimHandle(normalized, String(deviceId), String(callsign || clean));
     res.json(result);
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// Billing & Entitlements API (Layers 1, 2, 3)
+app.get('/api/billing/entitlements', async (req: Request, res: Response) => {
+  try {
+    const userId = String(req.query.userId || '').trim();
+    if (!userId) {
+      res.status(400).json({ success: false, error: 'userId query parameter is required' });
+      return;
+    }
+    const entitlements = await billingService.getEntitlements(userId);
+    res.json({ success: true, entitlements });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+app.post('/api/billing/verify-purchase', async (req: Request, res: Response) => {
+  try {
+    const { userId, productId, purchaseToken, packageName } = req.body || {};
+    if (!userId || !productId || !purchaseToken) {
+      res.status(400).json({
+        success: false,
+        error: 'userId, productId, and purchaseToken are required',
+      });
+      return;
+    }
+    const result = await billingService.verifyAndApplyPurchase({
+      userId: String(userId),
+      productId: String(productId),
+      purchaseToken: String(purchaseToken),
+      packageName: packageName ? String(packageName) : undefined,
+    });
+    res.status(result.success ? 200 : 400).json(result);
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+app.post('/api/billing/rewarded-ad', async (req: Request, res: Response) => {
+  try {
+    const { userId, rewardType } = req.body || {};
+    if (!userId) {
+      res.status(400).json({ success: false, error: 'userId is required' });
+      return;
+    }
+    const normalizedReward = rewardType === 'pro_share_card' ? 'pro_share_card' : 'host_credit';
+    const result = await billingService.claimRewardedAdReward(String(userId), normalizedReward);
+    res.status(result.success ? 200 : 429).json(result);
   } catch (err: any) {
     res.status(500).json({ success: false, error: err.message });
   }

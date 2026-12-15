@@ -53,6 +53,8 @@ export interface Player {
   isOutOfBounds?: boolean;
   distanceFromCenterMeters?: number;
   consecutiveOverspeedCount?: number;
+  isGpsSpoofed?: boolean;
+  isSubmittingPhoto?: boolean;
   // Waypoint Dash fields
   checkpointQueue?: CheckpointCoord[];
   completedCheckpoints?: CheckpointCoord[];
@@ -97,7 +99,13 @@ export interface RoomConfig {
   shuffleRoutes?: boolean;
   has_zone?: boolean;
   hasZone?: boolean;
+  zoneType?: 'CIRCLE' | 'POLYGON';
+  polygonPoints?: Array<{ lat: number; lng: number }>;
   masterCheckpoints?: CheckpointCoord[];
+  hunterCount?: number;
+  huntersCount?: number;
+  maxPlayers?: number;
+  hostTier?: 'SOLO_FREE' | 'CREDIT' | 'COMMANDER';
 }
 
 /** Default room configuration as specified in authoritative design */
@@ -114,6 +122,8 @@ export const DEFAULT_ROOM_CONFIG: Readonly<RoomConfig> = Object.freeze({
   win_condition: 'FIRST_TO_FINISH',
   is_single_player: false,
   shuffle_routes: true,
+  hunterCount: 1,
+  huntersCount: 1,
 });
 
 /** Maximum players allowed per room */

@@ -16,6 +16,7 @@ import {
 } from '../types/game.types';
 import { generateRoomCode, isValidRoomCode } from '../utils/codeGen';
 import { RedisRoomStore, roomStore } from '../services/roomStore';
+import { billingService, COMMANDER_MAX_CHECKPOINTS, COMMANDER_MAX_DURATION_MIN, STANDARD_MAX_CHECKPOINTS, STANDARD_MAX_DURATION_MIN } from '../services/billingService';
 import { 
   verifyPlayerSpeed, 
   calculateHaversineDistanceMeters, 
@@ -23,6 +24,7 @@ import {
   generateRandomGeofenceCoordinates,
   generatePublicRoadCheckpoints,
   shuffleArray,
+  isPointInPolygon,
 } from '../utils/haversine';
 
 /**
@@ -64,6 +66,7 @@ export interface LocationUpdateDto {
   speed?: number;
   accuracy?: number;
   timestamp?: number;
+  isMocked?: boolean;
 }
 
 // ── Background Snapshot Interval Manager (180s by default) ──────────────────
@@ -203,10 +206,61 @@ export function registerSocketHandlers(io: SocketIOServer, store: RedisRoomStore
       }
     });
 
+    // Monetization & Entitlements Sync (Layers 1, 2, 3)
+    socket.on('get_entitlements', async (data: { userId: string }, callback?: (res: any) => void) => {
+      try {
+        const userId = String(data?.userId || '').trim();
+        if (!userId) {
+          callback?.({ success: false, error: 'userId is required' });
+          return;
+        }
+        const entitlements = await billingService.getEntitlements(userId);
+        callback?.({ success: true, entitlements });
+      } catch (err: any) {
+        callback?.({ success: false, error: err.message });
+      }
+    });
+
+    socket.on(
+      'verify_play_purchase',
+      async (
+        data: { userId: string; productId: string; purchaseToken: string; packageName?: string },
+        callback?: (res: any) => void
+      ) => {
+        try {
+          if (!data?.userId || !data?.productId || !data?.purchaseToken) {
+            callback?.({ success: false, error: 'userId, productId, and purchaseToken are required' });
+            return;
+          }
+          const result = await billingService.verifyAndApplyPurchase(data);
+          callback?.(result);
+        } catch (err: any) {
+          callback?.({ success: false, error: err.message });
+        }
+      }
+    );
+
+    socket.on(
+      'claim_rewarded_ad',
+      async (data: { userId: string; rewardType?: 'host_credit' | 'pro_share_card' }, callback?: (res: any) => void) => {
+        try {
+          if (!data?.userId) {
+            callback?.({ success: false, error: 'userId is required' });
+            return;
+          }
+          const rewardType = data.rewardType === 'pro_share_card' ? 'pro_share_card' : 'host_credit';
+          const result = await billingService.claimRewardedAdReward(data.userId, rewardType);
+          callback?.(result);
+        } catch (err: any) {
+          callback?.({ success: false, error: err.message });
+        }
+      }
+    );
+
     /**
      * CREATE_ROOM:
-     * Generates a 6-character uppercase alphanumeric room code, creates RoomState,
-     * stores in Redis with 864,000s (10-day) TTL, and joins socket to room channel.
+     * Generates a 6-character uppercase alphanumeric room code, verifies hosting entitlements,
+     * creates RoomState, stores in Redis with 864,000s (10-day) TTL, and joins socket to room channel.
      */
     socket.on('create_room', async (data: CreateRoomDto, callback?: (res: any) => void) => {
       try {
@@ -215,6 +269,38 @@ export function registerSocketHandlers(io: SocketIOServer, store: RedisRoomStore
           callback?.({ success: false, error: 'userId is required' });
           return;
         }
+
+        const rawMode = String(config?.mode || config?.gameMode || DEFAULT_ROOM_CONFIG.mode).toUpperCase();
+        const isSinglePlayer = Boolean(config?.is_single_player ?? config?.isSinglePlayer ?? false);
+        const isSoloFree = isSinglePlayer && rawMode === GameMode.WAYPOINT_DASH;
+
+        const authz = await billingService.authorizeAndConsumeRoomHost(userId, {
+          isSinglePlayer: isSoloFree,
+          gameMode: rawMode,
+        });
+
+        if (!authz.allowed) {
+          callback?.({
+            success: false,
+            code: authz.code,
+            error: authz.error || 'Hosting credit required',
+            entitlements: authz.entitlements,
+          });
+          return;
+        }
+
+        // Enforce tier caps on room duration & checkpoints cleanly
+        const requestedDuration = config?.roundDurationSec ?? DEFAULT_ROOM_CONFIG.roundDurationSec;
+        const maxDurSec = (authz.hostTier === 'COMMANDER' ? COMMANDER_MAX_DURATION_MIN : STANDARD_MAX_DURATION_MIN) * 60;
+        const clampedDuration = isSoloFree
+          ? Math.min(requestedDuration, 60 * 60)
+          : Math.min(requestedDuration, maxDurSec);
+
+        const requestedCheckpoints = config?.total_checkpoints ?? config?.totalCheckpoints ?? DEFAULT_ROOM_CONFIG.total_checkpoints ?? 5;
+        const maxCp = authz.hostTier === 'COMMANDER' ? COMMANDER_MAX_CHECKPOINTS : STANDARD_MAX_CHECKPOINTS;
+        const clampedCp = isSoloFree
+          ? Math.min(requestedCheckpoints, 20)
+          : Math.min(requestedCheckpoints, maxCp);
 
         // Generate 6-char uppercase alphanumeric room code (e.g. 'XR7B9P')
         let roomId = generateRoomCode(6);
@@ -241,6 +327,11 @@ export function registerSocketHandlers(io: SocketIOServer, store: RedisRoomStore
           config: {
             ...DEFAULT_ROOM_CONFIG,
             ...(config || {}),
+            roundDurationSec: clampedDuration,
+            total_checkpoints: clampedCp,
+            totalCheckpoints: clampedCp,
+            maxPlayers: authz.maxPlayers,
+            hostTier: authz.hostTier,
           },
           players: new Map([[socket.id, hostPlayer]]),
           createdAt: Date.now(),
@@ -253,11 +344,12 @@ export function registerSocketHandlers(io: SocketIOServer, store: RedisRoomStore
         socketToRoom.set(socket.id, roomId);
         socket.join(`room:${roomId}`);
 
-        console.log(`[Lobby] Room ${roomId} created by host ${userId} (socket ${socket.id})`);
+        console.log(`[Lobby] Room ${roomId} created by host ${userId} (tier=${authz.hostTier}, maxPlayers=${authz.maxPlayers})`);
 
         const responsePayload = {
           success: true,
           roomId,
+          entitlements: authz.entitlements,
           room: {
             ...newRoom,
             players: Object.fromEntries(newRoom.players),
@@ -320,10 +412,11 @@ export function registerSocketHandlers(io: SocketIOServer, store: RedisRoomStore
         }
 
         const isReconnect = !!previousPlayer;
-        // Enforce 20-player maximum (excluding reconnects)
+        // Enforce dynamic room player limit (12 standard / 50 Commander / 1 solo)
+        const roomMaxPlayers = room.config.maxPlayers ?? MAX_PLAYERS_PER_ROOM;
         const uniqueUserIds = new Set(Array.from(room.players.values()).map(p => p.userId));
-        if (!uniqueUserIds.has(userId) && room.players.size >= MAX_PLAYERS_PER_ROOM) {
-          callback?.({ success: false, error: `Room is full (max ${MAX_PLAYERS_PER_ROOM} players)` });
+        if (!uniqueUserIds.has(userId) && room.players.size >= roomMaxPlayers) {
+          callback?.({ success: false, error: `Room is full (max ${roomMaxPlayers} players)` });
           return;
         }
         let playerState = PlayerState.ACTIVE;
@@ -544,23 +637,87 @@ export function registerSocketHandlers(io: SocketIOServer, store: RedisRoomStore
           }
         } else {
           // Role Assignment for match (Among Us style):
-          // If no Hunter is assigned, pick 1 random player to be the Seeker/Hunter!
-          const hasHunter = playerEntries.some(([_, p]) => p.role === PlayerRole.HUNTER);
+          // Support multiple hunters if configured in lobby settings!
+          const maxAllowedHunters = playerEntries.length > 1 ? playerEntries.length - 1 : 1;
+          const targetHunterCount = Math.max(1, Math.min(
+            (room.config as any)?.hunterCount ?? (room.config as any)?.huntersCount ?? 1,
+            maxAllowedHunters
+          ));
+
+          const currentHunters = playerEntries.filter(([_, p]) => p.role === PlayerRole.HUNTER);
           
-          if (!hasHunter && playerEntries.length > 0) {
-            const randomIndex = Math.floor(Math.random() * playerEntries.length);
+          if (currentHunters.length === 0 && playerEntries.length > 0) {
+            // Shuffle player indices
+            const indices = Array.from({ length: playerEntries.length }, (_, i) => i);
+            for (let i = indices.length - 1; i > 0; i--) {
+              const j = Math.floor(Math.random() * (i + 1));
+              [indices[i], indices[j]] = [indices[j], indices[i]];
+            }
+            const hunterIndices = new Set(indices.slice(0, targetHunterCount));
+
             playerEntries.forEach(([_, p], idx) => {
-              p.role = idx === randomIndex ? PlayerRole.HUNTER : PlayerRole.RUNNER;
+              p.role = hunterIndices.has(idx) ? PlayerRole.HUNTER : PlayerRole.RUNNER;
             });
-            console.log(`[Lobby] Among Us Role Roulette: Assigned ${playerEntries[randomIndex][1].displayName} as SEEKER/HUNTER. Remaining ${playerEntries.length - 1} as RUNNERS.`);
+            console.log(`[Lobby] Role Roulette: Assigned ${targetHunterCount} SEEKER/HUNTER(s). Remaining ${playerEntries.length - targetHunterCount} as RUNNERS.`);
           } else {
-            // If any player is still unassigned (NONE), assign as RUNNER
-            playerEntries.forEach(([_, p]) => {
-              if (p.role === PlayerRole.NONE) {
-                p.role = PlayerRole.RUNNER;
-              }
-            });
+            // Ensure hunters never exceed target count and at least 1 runner always exists
+            if (currentHunters.length > targetHunterCount || currentHunters.length >= playerEntries.length) {
+              const allowedHunterEntries = currentHunters.slice(0, targetHunterCount);
+              const allowedHunterIds = new Set(allowedHunterEntries.map(([sId]) => sId));
+              playerEntries.forEach(([sId, p]) => {
+                p.role = allowedHunterIds.has(sId) ? PlayerRole.HUNTER : PlayerRole.RUNNER;
+              });
+            } else {
+              let needed = targetHunterCount - currentHunters.length;
+              playerEntries.forEach(([_, p]) => {
+                if (p.role === PlayerRole.NONE) {
+                  if (needed > 0 && playerEntries.filter(([__, x]) => x.role === PlayerRole.HUNTER).length < maxAllowedHunters) {
+                    p.role = PlayerRole.HUNTER;
+                    needed--;
+                  } else {
+                    p.role = PlayerRole.RUNNER;
+                  }
+                }
+              });
+            }
           }
+        }
+
+        // In STEALTH mode: register authoritative match countdown timer for round duration
+        if (!isWaypointMode) {
+          const durationSec = room.config.roundDurationSec || 2700;
+          const durationMs = Math.max(10, durationSec) * 1000;
+          const stealthTimer = setTimeout(async () => {
+            const currentRoom = await store.getRoom(normalizedRoomId);
+            if (!currentRoom || currentRoom.status === RoomStatus.ENDED) return;
+
+            const survivingRunners = Array.from(currentRoom.players.values()).filter(
+              p => p.role === PlayerRole.RUNNER && p.state === PlayerState.ACTIVE
+            );
+
+            currentRoom.status = RoomStatus.ENDED;
+            await store.saveRoom(currentRoom);
+            stopSnapshotTimer(normalizedRoomId);
+
+            const isRunnerVictory = survivingRunners.length > 0;
+            const winPayload = {
+              roomId: normalizedRoomId,
+              winnerRole: isRunnerVictory ? 'Runner' : 'Hunter',
+              winnerName: isRunnerVictory ? (survivingRunners[0]?.displayName || 'Runners') : 'Hunters',
+              winCondition: isRunnerVictory ? 'TIME_EXPIRED_SURVIVED' : 'ALL_RUNNERS_TAGGED',
+              message: isRunnerVictory
+                ? 'Time expired! Surviving runners outlasted the hunters.'
+                : 'All runners eliminated before extraction! Hunters win.',
+              status: RoomStatus.ENDED,
+              completedAt: Date.now(),
+            };
+
+            io.to(`room:${normalizedRoomId}`).emit('game_ended', winPayload);
+            io.to(`room:${normalizedRoomId}`).emit('stealth_game_over', winPayload);
+            console.log(`[Stealth] Match duration expired in room ${normalizedRoomId}. Result: ${winPayload.winnerRole} Victory.`);
+          }, durationMs);
+
+          snapshotTimers.set(`match_${normalizedRoomId}`, stealthTimer);
         }
 
         room.status = (isWaypointMode || (room.config.headStartSec || 0) <= 0)
@@ -661,13 +818,54 @@ export function registerSocketHandlers(io: SocketIOServer, store: RedisRoomStore
           return;
         }
 
+        // Anti-Cheat: Concurrency lock to prevent rapid-fire double submissions
+        if (player.isSubmittingPhoto) {
+          return;
+        }
+        player.isSubmittingPhoto = true;
+
+        if (player.isGpsSpoofed) {
+          player.isSubmittingPhoto = false;
+          console.warn(`[Anti-Cheat] Blocked photo submission from GPS spoofed player: ${player.displayName}`);
+          callback?.({
+            success: false,
+            error: 'GPS Spoofing detected',
+            alertMessage: "Mock location active. Real GPS required.",
+          });
+          return;
+        }
+
         if (!player.checkpointQueue || player.checkpointQueue.length === 0) {
+          player.isSubmittingPhoto = false;
           callback?.({ success: false, error: 'All checkpoints already completed', alertMessage: "Done. Go catch your breath." });
           return;
         }
 
+        const candidateCheckpoint = player.checkpointQueue[0];
+
+        // Anti-Cheat: Authoritative distance verification to active checkpoint
+        const playerCoords = data?.coords || player.lastKnownCoords;
+        if (playerCoords && candidateCheckpoint?.lat != null && candidateCheckpoint?.lng != null) {
+          const dist = calculateHaversineDistanceMeters(
+            playerCoords,
+            { lat: candidateCheckpoint.lat, lng: candidateCheckpoint.lng }
+          );
+          // 25m radius with generous 45m GPS drift tolerance
+          if (dist > 45.0) {
+            console.warn(`[Anti-Cheat] Checkpoint spoofing rejected: Player ${player.displayName} is ${dist.toFixed(1)}m from checkpoint (max 45m)`);
+            player.isSubmittingPhoto = false;
+            callback?.({
+              success: false,
+              error: 'Too far from target location',
+              alertMessage: "Too far. Advance to checkpoint (≤25m).",
+            });
+            return;
+          }
+        }
+
         // Pop that coordinate from their queue
         const completedCheckpoint = player.checkpointQueue.shift()!;
+        player.isSubmittingPhoto = false;
         if (!player.completedCheckpoints) {
           player.completedCheckpoints = [];
         }
@@ -894,10 +1092,26 @@ export function registerSocketHandlers(io: SocketIOServer, store: RedisRoomStore
           return;
         }
 
-        // Merge partial config update
+        // Merge partial config update while preserving authoritative quota & tier bounds
+        const maxAllowedDuration =
+          (room.config.hostTier === 'COMMANDER' ? COMMANDER_MAX_DURATION_MIN : STANDARD_MAX_DURATION_MIN) * 60;
+        const maxAllowedCheckpoints =
+          room.config.hostTier === 'COMMANDER' ? COMMANDER_MAX_CHECKPOINTS : STANDARD_MAX_CHECKPOINTS;
+        const mergedDuration = config.roundDurationSec ?? room.config.roundDurationSec;
+        const mergedCp = config.total_checkpoints ?? config.totalCheckpoints ?? room.config.total_checkpoints;
+
         room.config = {
           ...room.config,
           ...config,
+          roundDurationSec: room.config.hostTier === 'SOLO_FREE' ? mergedDuration : Math.min(mergedDuration, maxAllowedDuration),
+          ...(mergedCp != null
+            ? {
+                total_checkpoints: Math.min(mergedCp, maxAllowedCheckpoints),
+                totalCheckpoints: Math.min(mergedCp, maxAllowedCheckpoints),
+              }
+            : {}),
+          maxPlayers: room.config.maxPlayers,
+          hostTier: room.config.hostTier,
         };
         await store.saveRoom(room);
 
@@ -956,6 +1170,17 @@ export function registerSocketHandlers(io: SocketIOServer, store: RedisRoomStore
 
         const updateTimestamp = data.timestamp || Date.now();
 
+        // ── 0. Anti-Cheat: Mock Location / GPS Spoofing Detection ──
+        if (data.isMocked) {
+          player.isGpsSpoofed = true;
+          socket.emit('anti_cheat_violation', {
+            type: 'GPS_SPOOFING',
+            message: 'GPS Spoofing detected. Disable mock locations to continue playing.',
+          });
+        } else {
+          player.isGpsSpoofed = false;
+        }
+
         // ── 1. Authoritative Server-side Haversine Speed Verification ──
         const speedVerification = verifyPlayerSpeed(
           player.lastKnownCoords,
@@ -991,7 +1216,84 @@ export function registerSocketHandlers(io: SocketIOServer, store: RedisRoomStore
         const GEOFENCE_CENTER = room?.config?.geofenceCenter || { lat: 18.6260, lng: 73.8122 };
         const GEOFENCE_RADIUS_METERS = room?.config?.geofenceRadiusMeters || 500.0;
         const distanceFromCenterMeters = calculateHaversineDistanceMeters(GEOFENCE_CENTER, coords);
-        const isBoundaryBreached = distanceFromCenterMeters > GEOFENCE_RADIUS_METERS;
+        const isPolygonZone = room?.config?.zoneType === 'POLYGON' && Array.isArray(room?.config?.polygonPoints) && room.config.polygonPoints.length >= 3;
+        
+        let isBoundaryBreached = false;
+        let activeLimitMeters = GEOFENCE_RADIUS_METERS;
+        let isCustomPolygonPhase1 = false;
+
+        if (isPolygonZone) {
+          const isZoneShrinkEnabled = Boolean(room.config?.zoneShrinkEnabled);
+          const totalDurationSec = room.config?.roundDurationSec || 900;
+          const startedAt = room.startedAt || 0;
+          const elapsedSec = startedAt > 0 ? Math.floor((Date.now() - startedAt) / 1000) : 0;
+          const t1 = Math.round(totalDurationSec * 0.28);
+          const shrinkDurationSec = Math.min(60, Math.max(30, Math.round(totalDurationSec * 0.05)));
+
+          // Phase 1: custom polygon shape is the safe zone
+          isCustomPolygonPhase1 = !isZoneShrinkEnabled || elapsedSec < (t1 + shrinkDurationSec);
+          if (isCustomPolygonPhase1) {
+            isBoundaryBreached = !isPointInPolygon(coords, room.config.polygonPoints!);
+          } else {
+            // Phase 2+: transitions to contracting circle centered at custom zone centroid
+            const zone1Radius = GEOFENCE_RADIUS_METERS;
+            const zone2Radius = Math.max(160.0, zone1Radius * 0.50);
+            const zone3Radius = Math.max(90.0, zone2Radius * 0.50);
+            const zone4Radius = 50.0;
+            const t2 = Math.round(totalDurationSec * 0.55);
+            const t3 = Math.round(totalDurationSec * 0.82);
+
+            if (elapsedSec < t2) {
+              activeLimitMeters = zone2Radius;
+            } else if (elapsedSec < t2 + shrinkDurationSec) {
+              const p = Math.max(0, Math.min(1, (elapsedSec - t2) / shrinkDurationSec));
+              activeLimitMeters = zone2Radius + (zone3Radius - zone2Radius) * p;
+            } else if (elapsedSec < t3) {
+              activeLimitMeters = zone3Radius;
+            } else if (elapsedSec < t3 + shrinkDurationSec) {
+              const p = Math.max(0, Math.min(1, (elapsedSec - t3) / shrinkDurationSec));
+              activeLimitMeters = zone3Radius + (zone4Radius - zone3Radius) * p;
+            } else {
+              activeLimitMeters = zone4Radius;
+            }
+            isBoundaryBreached = distanceFromCenterMeters > activeLimitMeters;
+          }
+        } else {
+          // Regular circular zone
+          if (room.config?.zoneShrinkEnabled) {
+            const totalDurationSec = room.config?.roundDurationSec || 900;
+            const startedAt = room.startedAt || 0;
+            const elapsedSec = startedAt > 0 ? Math.floor((Date.now() - startedAt) / 1000) : 0;
+            const t1 = Math.round(totalDurationSec * 0.28);
+            const shrinkDurationSec = Math.min(60, Math.max(30, Math.round(totalDurationSec * 0.05)));
+            const zone1Radius = GEOFENCE_RADIUS_METERS;
+            const zone2Radius = Math.max(160.0, zone1Radius * 0.55);
+            const zone3Radius = Math.max(90.0, zone2Radius * 0.50);
+            const zone4Radius = 50.0;
+            const t2 = Math.round(totalDurationSec * 0.55);
+            const t3 = Math.round(totalDurationSec * 0.82);
+
+            if (elapsedSec < t1) {
+              activeLimitMeters = zone1Radius;
+            } else if (elapsedSec < t1 + shrinkDurationSec) {
+              const p = Math.max(0, Math.min(1, (elapsedSec - t1) / shrinkDurationSec));
+              activeLimitMeters = zone1Radius + (zone2Radius - zone1Radius) * p;
+            } else if (elapsedSec < t2) {
+              activeLimitMeters = zone2Radius;
+            } else if (elapsedSec < t2 + shrinkDurationSec) {
+              const p = Math.max(0, Math.min(1, (elapsedSec - t2) / shrinkDurationSec));
+              activeLimitMeters = zone2Radius + (zone3Radius - zone2Radius) * p;
+            } else if (elapsedSec < t3) {
+              activeLimitMeters = zone3Radius;
+            } else if (elapsedSec < t3 + shrinkDurationSec) {
+              const p = Math.max(0, Math.min(1, (elapsedSec - t3) / shrinkDurationSec));
+              activeLimitMeters = zone3Radius + (zone4Radius - zone3Radius) * p;
+            } else {
+              activeLimitMeters = zone4Radius;
+            }
+          }
+          isBoundaryBreached = distanceFromCenterMeters > activeLimitMeters;
+        }
 
         const previousOutOfBounds = Boolean(player.isOutOfBounds);
         player.isOutOfBounds = isBoundaryBreached;
@@ -999,7 +1301,7 @@ export function registerSocketHandlers(io: SocketIOServer, store: RedisRoomStore
         await store.saveRoom(room);
 
         if (isBoundaryBreached) {
-          console.warn(`[Geofence] Boundary Warning in ${normalizedRoomId}: Player ${player.displayName} (${player.role}) is ${distanceFromCenterMeters.toFixed(1)}m from center (Limit: ${GEOFENCE_RADIUS_METERS}m)`);
+          console.warn(`[Geofence] Boundary Warning in ${normalizedRoomId}: Player ${player.displayName} (${player.role}) is ${isCustomPolygonPhase1 ? 'outside custom polygon zone' : `${distanceFromCenterMeters.toFixed(1)}m from center (Limit: ${activeLimitMeters.toFixed(0)}m)`}`);
           
           const boundaryPayload = {
             roomId: normalizedRoomId,
@@ -1009,12 +1311,16 @@ export function registerSocketHandlers(io: SocketIOServer, store: RedisRoomStore
             role: player.role,
             coords,
             distanceMeters: distanceFromCenterMeters,
-            limitMeters: GEOFENCE_RADIUS_METERS,
+            limitMeters: activeLimitMeters,
             timestamp: updateTimestamp,
             isCompromised: player.role === PlayerRole.RUNNER,
             message: player.role === PlayerRole.RUNNER
-              ? `⚠️ GEOFENCE BREACHED: You are ${distanceFromCenterMeters.toFixed(0)}m from center (> ${GEOFENCE_RADIUS_METERS}m limit). Your LIVE location is now EXPOSED to Hunters!`
-              : `⚠️ GEOFENCE BREACHED: You are ${distanceFromCenterMeters.toFixed(0)}m from center (> ${GEOFENCE_RADIUS_METERS}m limit)!`,
+              ? (isCustomPolygonPhase1 
+                  ? `⚠️ GEOFENCE BREACHED: You exited the custom sector polygon! Your LIVE location is now EXPOSED to Hunters!`
+                  : `⚠️ GEOFENCE BREACHED: You are ${distanceFromCenterMeters.toFixed(0)}m from center (> ${activeLimitMeters.toFixed(0)}m limit). Your LIVE location is now EXPOSED to Hunters!`)
+              : (isCustomPolygonPhase1
+                  ? `⚠️ GEOFENCE BREACHED: You exited the custom sector polygon!`
+                  : `⚠️ GEOFENCE BREACHED: You are ${distanceFromCenterMeters.toFixed(0)}m from center (> ${activeLimitMeters.toFixed(0)}m limit)!`),
           };
 
           // Emit directly to violating player
@@ -1034,7 +1340,7 @@ export function registerSocketHandlers(io: SocketIOServer, store: RedisRoomStore
             role: player.role,
             coords,
             distanceMeters: distanceFromCenterMeters,
-            limitMeters: GEOFENCE_RADIUS_METERS,
+            limitMeters: activeLimitMeters,
             timestamp: updateTimestamp,
             message: 'SAFE ZONE RESTORED: You have re-entered the play zone. Stealth cover re-engaged.',
           };
@@ -1232,6 +1538,38 @@ export function registerSocketHandlers(io: SocketIOServer, store: RedisRoomStore
           state: player.state,
           role: player.role,
         });
+
+        // Authoritative Check: In stealth mode, check if all runners are now tagged / eliminated!
+        if (room.config.mode !== 'WAYPOINT_DASH') {
+          const remainingActiveRunners = Array.from(room.players.values()).filter(
+            p => p.role === PlayerRole.RUNNER && p.state === PlayerState.ACTIVE
+          );
+
+          if (remainingActiveRunners.length === 0) {
+            room.status = RoomStatus.ENDED;
+            await store.saveRoom(room);
+            stopSnapshotTimer(normalizedRoomId);
+            const matchTimerKey = `match_${normalizedRoomId}`;
+            if (snapshotTimers.has(matchTimerKey)) {
+              clearTimeout(snapshotTimers.get(matchTimerKey));
+              snapshotTimers.delete(matchTimerKey);
+            }
+
+            const winPayload = {
+              roomId: normalizedRoomId,
+              winnerRole: 'Hunter',
+              winnerName: 'Hunters',
+              winCondition: 'ALL_RUNNERS_TAGGED',
+              message: 'All runners have been eliminated! Hunters win.',
+              status: RoomStatus.ENDED,
+              completedAt: Date.now(),
+            };
+
+            io.to(`room:${normalizedRoomId}`).emit('game_ended', winPayload);
+            io.to(`room:${normalizedRoomId}`).emit('stealth_game_over', winPayload);
+            console.log(`[Tag] All runners eliminated in room ${normalizedRoomId}. Hunters win!`);
+          }
+        }
 
         callback?.({ 
           success: true, 
