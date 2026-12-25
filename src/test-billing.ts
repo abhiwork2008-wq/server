@@ -2,7 +2,7 @@ import assert from 'assert';
 import {
   BillingService,
   STARTER_HOST_CREDITS,
-  MAX_REWARDED_HOST_CREDITS_PER_DAY,
+  ADS_REQUIRED_PER_FREE_TOKEN,
   STANDARD_MAX_PLAYERS,
   COMMANDER_MAX_PLAYERS,
   SOLO_MAX_PLAYERS,
@@ -44,19 +44,30 @@ async function runBillingTests() {
   assert.strictEqual(blocked.allowed, false);
   assert.strictEqual(blocked.code, 'HOST_CREDITS_REQUIRED');
 
-  console.log('4. Checking Layer 3 Rewarded Ad +1 credit & daily cap (max 2/day)...');
+  console.log('4. Checking Layer 3 Rewarded Ads: 3 ads = 1 free token once per day...');
   const ad1 = await billing.claimRewardedAdReward(uid, 'host_credit');
   assert.strictEqual(ad1.success, true);
-  assert.strictEqual(ad1.entitlements.hostCredits, 1);
+  assert.strictEqual(ad1.tokenGranted, false);
+  assert.strictEqual(ad1.entitlements.hostCredits, 0);
+  assert.strictEqual(ad1.entitlements.rewardedAdsToday, 1);
 
   const ad2 = await billing.claimRewardedAdReward(uid, 'host_credit');
   assert.strictEqual(ad2.success, true);
-  assert.strictEqual(ad2.entitlements.hostCredits, 2);
+  assert.strictEqual(ad2.tokenGranted, false);
+  assert.strictEqual(ad2.entitlements.hostCredits, 0);
+  assert.strictEqual(ad2.entitlements.rewardedAdsToday, 2);
 
   const ad3 = await billing.claimRewardedAdReward(uid, 'host_credit');
-  assert.strictEqual(ad3.success, false);
-  assert.strictEqual(ad3.code, 'DAILY_AD_LIMIT_REACHED');
-  assert.strictEqual(ad3.entitlements.rewardedAdsToday, MAX_REWARDED_HOST_CREDITS_PER_DAY);
+  assert.strictEqual(ad3.success, true);
+  assert.strictEqual(ad3.tokenGranted, true);
+  assert.strictEqual(ad3.entitlements.hostCredits, 1);
+  assert.strictEqual(ad3.entitlements.rewardedTokenClaimedToday, true);
+
+  const ad4 = await billing.claimRewardedAdReward(uid, 'host_credit');
+  assert.strictEqual(ad4.success, false);
+  assert.strictEqual(ad4.code, 'DAILY_AD_LIMIT_REACHED');
+  assert.strictEqual(ad4.entitlements.rewardedAdsToday, ADS_REQUIRED_PER_FREE_TOKEN);
+  assert.strictEqual(ad4.entitlements.hostCredits, 1);
 
   const adShare = await billing.claimRewardedAdReward(uid, 'pro_share_card');
   assert.strictEqual(adShare.success, true);
@@ -70,7 +81,7 @@ async function runBillingTests() {
   });
   assert.strictEqual(pack5.success, true);
   assert.strictEqual(pack5.alreadyProcessed, false);
-  assert.strictEqual(pack5.entitlements!.hostCredits, 7);
+  assert.strictEqual(pack5.entitlements!.hostCredits, 6);
   assert.strictEqual(pack5.entitlements!.adFreeUnlocked, true);
 
   // Replay attack with same token must NOT grant extra credits
@@ -80,7 +91,7 @@ async function runBillingTests() {
     purchaseToken: 'play_token_pack5_001',
   });
   assert.strictEqual(replay.alreadyProcessed, true);
-  assert.strictEqual(replay.entitlements!.hostCredits, 7);
+  assert.strictEqual(replay.entitlements!.hostCredits, 6);
 
   console.log('6. Checking Layer 2 TOPA COMMANDER subscription (unlimited hosting, 50 players)...');
   const sub = await billing.verifyAndApplyPurchase({
@@ -98,7 +109,7 @@ async function runBillingTests() {
   assert.strictEqual(cmdAuth.hostTier, 'COMMANDER');
   assert.strictEqual(cmdAuth.maxPlayers, COMMANDER_MAX_PLAYERS);
   assert.strictEqual(cmdAuth.creditConsumed, false);
-  assert.strictEqual(cmdAuth.entitlements.hostCredits, 7, 'Commander must not burn host credits');
+  assert.strictEqual(cmdAuth.entitlements.hostCredits, 6, 'Commander must not burn host credits');
 
   console.log('All Layer 1, 2, 3 server billing tests PASSED!');
   process.exit(0);

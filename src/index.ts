@@ -5,8 +5,10 @@ import dotenv from 'dotenv';
 import { registerSocketHandlers } from './socket/gameSocket';
 import { roomStore } from './services/roomStore';
 import { billingService } from './services/billingService';
+import { rankedService } from './services/rankedService';
 import { getRedisClient } from './services/redis';
 import { REDIS_ROOM_TTL_SECONDS } from './types/game.types';
+import { normalizeIsoCountryCode, resolveEffectiveClaimCountry, resolveRegionCountry } from './utils/regionGeo';
 
 import path from 'path';
 import os from 'os';
@@ -14,6 +16,7 @@ import os from 'os';
 dotenv.config();
 
 const app = express();
+app.set('trust proxy', true);
 const PORT = parseInt(process.env.PORT || '4000', 10);
 
 app.use(express.json());
@@ -65,17 +68,98 @@ app.get('/api/users/check-handle', async (req: Request, res: Response) => {
   }
 });
 
-// Claim a unique user ID handle permanently and bind it to deviceId
+// Detect region using location coordinates / IP geo / edge headers & return existing lock if set
+app.get('/api/region/detect', async (req: Request, res: Response) => {
+  try {
+    const userId = req.query.userId ? String(req.query.userId).trim() : '';
+    const displayName = req.query.displayName ? String(req.query.displayName).trim() : undefined;
+    const lockRequested = String(req.query.lock || '').toLowerCase() === 'true';
+
+    if (userId) {
+      const existingHandleRegion = await roomStore.getAccountRegion(userId);
+      if (existingHandleRegion) {
+        await rankedService.lockRegionOnce(userId, existingHandleRegion.countryCode, displayName);
+        res.json({
+          success: true,
+          countryCode: existingHandleRegion.countryCode,
+          regionLocked: true,
+          source: 'account',
+        });
+        return;
+      }
+      const existingRankedRegion = await rankedService.getLockedCountryCode(userId);
+      if (existingRankedRegion) {
+        res.json({
+          success: true,
+          countryCode: existingRankedRegion,
+          regionLocked: true,
+          source: 'account',
+        });
+        return;
+      }
+    }
+
+    const lat = req.query.lat !== undefined ? Number(req.query.lat) : null;
+    const lng = req.query.lng !== undefined ? Number(req.query.lng) : null;
+    const fallbackCountry = req.query.fallbackCountry ? String(req.query.fallbackCountry) : null;
+
+    const resolved = await resolveRegionCountry({
+      lat,
+      lng,
+      headers: req.headers,
+      remoteIp: req.ip,
+      fallbackCountry,
+    });
+
+    let regionLocked = false;
+    if (userId && lockRequested) {
+      const locked = await rankedService.lockRegionOnce(userId, resolved.countryCode, displayName);
+      regionLocked = locked.regionLocked;
+    }
+
+    res.json({
+      success: true,
+      countryCode: resolved.countryCode,
+      regionLocked,
+      source: resolved.source,
+    });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// Claim a unique user ID handle permanently, bind it to deviceId, and lock region once
 app.post('/api/users/claim-handle', async (req: Request, res: Response) => {
   try {
-    const { handle, deviceId, callsign } = req.body;
+    const { handle, deviceId, callsign, countryCode, lat, lng } = req.body || {};
     if (!handle || !deviceId) {
       res.status(400).json({ success: false, error: 'handle and deviceId are required' });
       return;
     }
     const clean = String(handle).trim().toLowerCase().replace(/^@/, '');
     const normalized = `@${clean}`;
-    const result = await roomStore.claimHandle(normalized, String(deviceId), String(callsign || clean));
+
+    const existing = await roomStore.getAccountRegion(normalized);
+    const rankedLocked = await rankedService.getLockedCountryCode(normalized);
+    const effectiveCountry = await resolveEffectiveClaimCountry({
+      existingHandleCountry: existing?.countryCode,
+      existingRankedCountry: rankedLocked,
+      clientCountryCode: normalizeIsoCountryCode(countryCode),
+      lat: typeof lat === 'number' ? lat : null,
+      lng: typeof lng === 'number' ? lng : null,
+      headers: req.headers,
+      remoteIp: req.ip,
+    });
+
+    const result = await roomStore.claimHandle(
+      normalized,
+      String(deviceId),
+      String(callsign || clean),
+      effectiveCountry
+    );
+    if (result.success && result.countryCode) {
+      await rankedService.lockRegionOnce(normalized, result.countryCode, String(callsign || clean));
+    }
     res.json(result);
   } catch (err: any) {
     res.status(500).json({ success: false, error: err.message });
@@ -129,6 +213,44 @@ app.post('/api/billing/rewarded-ad', async (req: Request, res: Response) => {
     const normalizedReward = rewardType === 'pro_share_card' ? 'pro_share_card' : 'host_credit';
     const result = await billingService.claimRewardedAdReward(String(userId), normalizedReward);
     res.status(result.success ? 200 : 429).json(result);
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// Daily Ranked Waypoint Dash API (National & International Leaderboards, Free 1/Day)
+app.get('/api/ranked/status', async (req: Request, res: Response) => {
+  try {
+    const userId = String(req.query.userId || '').trim();
+    if (!userId) {
+      res.status(400).json({ success: false, error: 'userId query parameter is required' });
+      return;
+    }
+    const displayName = req.query.displayName ? String(req.query.displayName) : undefined;
+    const countryCode = req.query.country ? String(req.query.country) : (req.query.countryCode ? String(req.query.countryCode) : undefined);
+    const status = await rankedService.getStatus(userId, { displayName, countryCode });
+    res.json({ success: true, ...status });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+app.get('/api/ranked/leaderboard', async (req: Request, res: Response) => {
+  try {
+    const scope = String(req.query.scope || 'global').toLowerCase() === 'national' ? 'national' : 'global';
+    const period = String(req.query.period || 'daily').toLowerCase() === 'season' ? 'season' : 'daily';
+    const countryCode = req.query.country ? String(req.query.country) : (req.query.countryCode ? String(req.query.countryCode) : undefined);
+    const userId = req.query.userId ? String(req.query.userId) : undefined;
+    const limit = req.query.limit ? parseInt(String(req.query.limit), 10) : 50;
+
+    const board = await rankedService.getLeaderboard({
+      scope,
+      period,
+      countryCode,
+      userId,
+      limit: Number.isFinite(limit) ? limit : 50,
+    });
+    res.json({ success: true, ...board });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err.message });
   }

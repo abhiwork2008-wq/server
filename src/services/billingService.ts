@@ -3,7 +3,9 @@ import { getRedisClient } from './redis';
 
 export const PLAY_PACKAGE_NAME = process.env.PLAY_PACKAGE_NAME || 'com.tapapo.game';
 export const STARTER_HOST_CREDITS = 3;
-export const MAX_REWARDED_HOST_CREDITS_PER_DAY = 2;
+export const ADS_REQUIRED_PER_FREE_TOKEN = 3;
+export const MAX_REWARDED_TOKENS_PER_DAY = 1;
+export const MAX_REWARDED_HOST_CREDITS_PER_DAY = ADS_REQUIRED_PER_FREE_TOKEN;
 export const STANDARD_MAX_PLAYERS = 20;
 export const COMMANDER_MAX_PLAYERS = 50;
 export const SOLO_MAX_PLAYERS = 1;
@@ -84,6 +86,9 @@ export interface PublicEntitlementSummary {
   adFreeUnlocked: boolean;
   proShareCardsUnlocked: boolean;
   rewardedAdsToday: number;
+  adsRequiredPerToken: number;
+  maxRewardedTokensPerDay: number;
+  rewardedTokenClaimedToday: boolean;
   maxRewardedAdsPerDay: number;
   rewardedAdCreditsRemainingToday: number;
   maxPlayersLimit: number;
@@ -184,8 +189,11 @@ export class BillingService {
       adFreeUnlocked: record.adFreeUnlocked || isCommander,
       proShareCardsUnlocked: proShareUnlocked,
       rewardedAdsToday: record.rewardedAdsToday,
-      maxRewardedAdsPerDay: MAX_REWARDED_HOST_CREDITS_PER_DAY,
-      rewardedAdCreditsRemainingToday: Math.max(0, MAX_REWARDED_HOST_CREDITS_PER_DAY - record.rewardedAdsToday),
+      adsRequiredPerToken: ADS_REQUIRED_PER_FREE_TOKEN,
+      maxRewardedTokensPerDay: MAX_REWARDED_TOKENS_PER_DAY,
+      rewardedTokenClaimedToday: record.rewardedAdsToday >= ADS_REQUIRED_PER_FREE_TOKEN,
+      maxRewardedAdsPerDay: ADS_REQUIRED_PER_FREE_TOKEN,
+      rewardedAdCreditsRemainingToday: Math.max(0, ADS_REQUIRED_PER_FREE_TOKEN - record.rewardedAdsToday),
       maxPlayersLimit: isCommander ? COMMANDER_MAX_PLAYERS : STANDARD_MAX_PLAYERS,
       maxDurationMinutes: isCommander ? COMMANDER_MAX_DURATION_MIN : STANDARD_MAX_DURATION_MIN,
       maxCheckpoints: isCommander ? COMMANDER_MAX_CHECKPOINTS : STANDARD_MAX_CHECKPOINTS,
@@ -305,13 +313,15 @@ export class BillingService {
   }
 
   /**
-   * Grants Layer 3 Rewarded Video Ad rewards with server-side daily quota enforcement.
+   * Grants Layer 3 Rewarded Video Ad rewards with server-side daily quota enforcement:
+   * Watch 3 rewarded ads per UTC day to unlock +1 Free Host Token (max 1 token/day).
    */
   public async claimRewardedAdReward(
     userId: string,
     rewardType: 'host_credit' | 'pro_share_card' = 'host_credit'
   ): Promise<{
     success: boolean;
+    tokenGranted?: boolean;
     code?: string;
     message: string;
     entitlements: PublicEntitlementSummary;
@@ -320,34 +330,43 @@ export class BillingService {
     const now = Date.now();
 
     if (rewardType === 'pro_share_card') {
-      // Unlocks Pro Share Card skins for 24 hours without burning daily host-credit ad cap
+      // Unlocks Pro Share Card skins for 24 hours without burning daily host-token ad cap
       record.proShareUnlockedUntil = now + 24 * 60 * 60 * 1000;
       record.lastRewardedAdAt = now;
       await this.saveRecord(record);
       return {
         success: true,
+        tokenGranted: false,
         message: 'Pro Tactical Share Card unlocked for 24 hours.',
         entitlements: this.toPublicSummary(record, now),
       };
     }
 
-    if (record.rewardedAdsToday >= MAX_REWARDED_HOST_CREDITS_PER_DAY) {
+    if (record.rewardedAdsToday >= ADS_REQUIRED_PER_FREE_TOKEN) {
       return {
         success: false,
+        tokenGranted: false,
         code: 'DAILY_AD_LIMIT_REACHED',
-        message: `Daily limit reached (${MAX_REWARDED_HOST_CREDITS_PER_DAY}/${MAX_REWARDED_HOST_CREDITS_PER_DAY} ad credits today). Resets at 00:00 UTC.`,
+        message: `Daily free token already claimed (${ADS_REQUIRED_PER_FREE_TOKEN}/${ADS_REQUIRED_PER_FREE_TOKEN} ads today). Resets at 00:00 UTC.`,
         entitlements: this.toPublicSummary(record, now),
       };
     }
 
     record.rewardedAdsToday += 1;
-    record.hostCredits += 1;
+    const tokenGranted = record.rewardedAdsToday >= ADS_REQUIRED_PER_FREE_TOKEN;
+    if (tokenGranted) {
+      record.hostCredits += 1;
+    }
     record.lastRewardedAdAt = now;
     await this.saveRecord(record);
 
+    const remainingAds = Math.max(0, ADS_REQUIRED_PER_FREE_TOKEN - record.rewardedAdsToday);
     return {
       success: true,
-      message: '+1 Free Host Credit unlocked!',
+      tokenGranted,
+      message: tokenGranted
+        ? '3/3 Ads complete! +1 Free Host Token unlocked!'
+        : `Ad ${record.rewardedAdsToday}/${ADS_REQUIRED_PER_FREE_TOKEN} verified! Watch ${remainingAds} more for +1 Free Host Token.`,
       entitlements: this.toPublicSummary(record, now),
     };
   }

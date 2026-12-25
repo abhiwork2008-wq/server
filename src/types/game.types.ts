@@ -14,7 +14,7 @@ export enum GameMode {
   WAYPOINT_DASH = 'WAYPOINT_DASH',
 }
 
-export type WaypointWinCondition = 'TIME_LIMIT' | 'FIRST_TO_FINISH';
+export type WaypointWinCondition = 'TIME_LIMIT' | 'FIRST_TO_FINISH' | 'FREE_ROAM';
 
 export interface CheckpointCoord {
   id: string;
@@ -53,13 +53,25 @@ export interface Player {
   isOutOfBounds?: boolean;
   distanceFromCenterMeters?: number;
   consecutiveOverspeedCount?: number;
+  totalOverspeedCount?: number;
   isGpsSpoofed?: boolean;
+  rankedViolationReason?: string | null;
   isSubmittingPhoto?: boolean;
+  startCoords?: { lat: number; lng: number } | null;
+  lastCheckpointCoords?: { lat: number; lng: number } | null;
+  lastCheckpointAt?: number | null;
+  cumulativeStepDelta?: number;
+  lastCheckpointSteps?: number;
+  hasStepTelemetry?: boolean;
+  completedPhotoHashes?: string[];
+  safeRerollsUsed?: number;
   // Waypoint Dash fields
   checkpointQueue?: CheckpointCoord[];
   completedCheckpoints?: CheckpointCoord[];
   currentCheckpoint?: CheckpointCoord | null;
   finishedAt?: number | null;
+  bonusTimeSec?: number;
+  timeExpired?: boolean;
 }
 
 export interface RunnerSnapshot {
@@ -91,8 +103,12 @@ export interface RoomConfig {
   gameMode?: GameMode | 'STEALTH' | 'WAYPOINT_DASH';
   total_checkpoints?: number;
   totalCheckpoints?: number;
-  win_condition?: WaypointWinCondition | 'TIME_LIMIT' | 'FIRST_TO_FINISH';
-  winCondition?: WaypointWinCondition | 'TIME_LIMIT' | 'FIRST_TO_FINISH';
+  win_condition?: WaypointWinCondition | 'TIME_LIMIT' | 'FIRST_TO_FINISH' | 'FREE_ROAM';
+  winCondition?: WaypointWinCondition | 'TIME_LIMIT' | 'FIRST_TO_FINISH' | 'FREE_ROAM';
+  is_free_roam?: boolean;
+  isFreeRoam?: boolean;
+  checkpoint_time_bonus_sec?: number;
+  checkpointTimeBonusSec?: number;
   is_single_player?: boolean;
   isSinglePlayer?: boolean;
   shuffle_routes?: boolean;
@@ -106,6 +122,10 @@ export interface RoomConfig {
   huntersCount?: number;
   maxPlayers?: number;
   hostTier?: 'SOLO_FREE' | 'CREDIT' | 'COMMANDER';
+  isRanked?: boolean;
+  is_ranked?: boolean;
+  countryCode?: string;
+  deviceKey?: string;
 }
 
 /** Default room configuration as specified in authoritative design */
@@ -143,6 +163,7 @@ export interface RoomState {
   players: Map<string, Player>; // Keyed by socketId
   createdAt: number;
   startedAt?: number | null;
+  rankedRecorded?: boolean;
 }
 
 /**
@@ -156,4 +177,5 @@ export interface SerializedRoomState {
   players: Record<string, Player>;
   createdAt: number;
   startedAt?: number | null;
+  rankedRecorded?: boolean;
 }

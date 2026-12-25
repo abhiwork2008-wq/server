@@ -218,58 +218,97 @@ export class RedisRoomStore {
   }
 
   /**
+   * Returns stored handle metadata from Redis or memory backup.
+   */
+  private async getHandleRecord(handle: string): Promise<Record<string, any> | null> {
+    const key = this.getHandleKey(handle);
+    try {
+      const existing = await this.redis.get(key);
+      if (existing) {
+        return JSON.parse(existing) as Record<string, any>;
+      }
+    } catch {
+      // Fallback to memory backup
+    }
+    const backup = this.memoryBackup.get(key);
+    if (backup) {
+      try {
+        return JSON.parse(backup.data) as Record<string, any>;
+      } catch {
+        return null;
+      }
+    }
+    return null;
+  }
+
+  /**
    * Checks if a unique user ID handle is available.
    * If deviceId is provided, returns true if the handle is already registered to that same device.
    */
   async checkHandleAvailable(handle: string, deviceId?: string): Promise<boolean> {
-    const key = this.getHandleKey(handle);
-    try {
-      const existing = await this.redis.get(key);
-      if (!existing) return true;
-      const parsed = JSON.parse(existing);
-      if (deviceId && parsed.deviceId === deviceId) {
-        return true; // Already owned by this device
-      }
-      return false;
-    } catch {
-      // Memory fallback
-      const backup = this.memoryBackup.get(key);
-      if (!backup) return true;
-      try {
-        const parsed = JSON.parse(backup.data);
-        if (deviceId && parsed.deviceId === deviceId) return true;
-        return false;
-      } catch {
-        return false;
-      }
+    const parsed = await this.getHandleRecord(handle);
+    if (!parsed) return true;
+    if (deviceId && parsed.deviceId === deviceId) {
+      return true; // Already owned by this device
     }
+    return false;
+  }
+
+  /**
+   * Returns the permanently locked region for an account handle if already set.
+   */
+  async getAccountRegion(handle: string): Promise<{ countryCode: string; regionLocked: boolean } | null> {
+    const parsed = await this.getHandleRecord(handle);
+    const code = typeof parsed?.countryCode === 'string' ? parsed.countryCode.trim().toUpperCase() : '';
+    if (code.length === 2 && /^[A-Z]{2}$/.test(code) && code !== 'UN') {
+      return { countryCode: code, regionLocked: true };
+    }
+    return null;
   }
 
   /**
    * Claims a unique user ID handle permanently and binds it to deviceId.
+   * Once a 2-letter countryCode is fixed on the account, subsequent calls never mutate it.
    */
   async claimHandle(
     handle: string,
     deviceId: string,
-    callsign: string
-  ): Promise<{ success: boolean; error?: string }> {
+    callsign: string,
+    countryCode?: string | null
+  ): Promise<{ success: boolean; error?: string; countryCode?: string | null; regionLocked?: boolean }> {
     const cleanHandle = handle.trim().toLowerCase().replace(/^@/, '');
     const normalized = `@${cleanHandle}`;
     const key = this.getHandleKey(normalized);
 
-    const isAvailable = await this.checkHandleAvailable(normalized, deviceId);
-    if (!isAvailable) {
+    const existing = await this.getHandleRecord(normalized);
+    if (existing && (!deviceId || existing.deviceId !== deviceId)) {
       return {
         success: false,
         error: `Handle ${normalized} is already taken by another operative.`,
       };
     }
 
+    const existingCountry =
+      typeof existing?.countryCode === 'string' && /^[A-Z]{2}$/.test(existing.countryCode) && existing.countryCode !== 'UN'
+        ? existing.countryCode
+        : null;
+    const candidateCountry =
+      typeof countryCode === 'string' && /^[A-Z]{2}$/.test(countryCode.trim().toUpperCase()) && countryCode.trim().toUpperCase() !== 'UN'
+        ? countryCode.trim().toUpperCase()
+        : null;
+
+    // Permanent write-once region lock
+    const lockedCountry = existingCountry ?? candidateCountry;
+    const now = Date.now();
+
     const payload = JSON.stringify({
       handle: normalized,
       deviceId,
       callsign: callsign.trim(),
-      claimedAt: Date.now(),
+      countryCode: lockedCountry,
+      regionLocked: Boolean(lockedCountry),
+      regionLockedAt: existing?.regionLockedAt ?? (lockedCountry ? now : null),
+      claimedAt: existing?.claimedAt ?? now,
     });
 
     this.memoryBackup.set(key, {
@@ -283,7 +322,11 @@ export class RedisRoomStore {
       console.warn(`[RoomStore] Notice: Redis set returned ${err.message}. Maintained in-memory.`);
     }
 
-    return { success: true };
+    return {
+      success: true,
+      countryCode: lockedCountry,
+      regionLocked: Boolean(lockedCountry),
+    };
   }
 }
 
