@@ -131,7 +131,7 @@ app.get('/api/region/detect', async (req: Request, res: Response) => {
 // Claim a unique user ID handle permanently, bind it to deviceId, and lock region once
 app.post('/api/users/claim-handle', async (req: Request, res: Response) => {
   try {
-    const { handle, deviceId, callsign, countryCode, lat, lng } = req.body || {};
+    const { handle, deviceId, callsign, countryCode, lat, lng, googleUid } = req.body || {};
     if (!handle || !deviceId) {
       res.status(400).json({ success: false, error: 'handle and deviceId are required' });
       return;
@@ -155,7 +155,8 @@ app.post('/api/users/claim-handle', async (req: Request, res: Response) => {
       normalized,
       String(deviceId),
       String(callsign || clean),
-      effectiveCountry
+      effectiveCountry,
+      googleUid ? String(googleUid) : undefined
     );
     if (result.success && result.countryCode) {
       await rankedService.lockRegionOnce(normalized, result.countryCode, String(callsign || clean));
@@ -166,6 +167,24 @@ app.post('/api/users/claim-handle', async (req: Request, res: Response) => {
   }
 });
 
+function readCallerIdentity(req: Request): { deviceKey?: string; googleUid?: string } {
+  const headerDev = req.headers['x-device-id'];
+  const devRaw =
+    (req.body && (req.body.deviceKey || req.body.deviceId)) ||
+    req.query.deviceKey ||
+    req.query.deviceId ||
+    (Array.isArray(headerDev) ? headerDev[0] : headerDev);
+  const headerGid = req.headers['x-google-uid'];
+  const gidRaw =
+    (req.body && req.body.googleUid) ||
+    req.query.googleUid ||
+    (Array.isArray(headerGid) ? headerGid[0] : headerGid);
+  return {
+    deviceKey: devRaw ? String(devRaw).trim() : undefined,
+    googleUid: gidRaw ? String(gidRaw).trim() : undefined,
+  };
+}
+
 // Billing & Entitlements API (Layers 1, 2, 3)
 app.get('/api/billing/entitlements', async (req: Request, res: Response) => {
   try {
@@ -174,7 +193,13 @@ app.get('/api/billing/entitlements', async (req: Request, res: Response) => {
       res.status(400).json({ success: false, error: 'userId query parameter is required' });
       return;
     }
-    const entitlements = await billingService.getEntitlements(userId);
+    const { deviceKey, googleUid } = readCallerIdentity(req);
+    const ownership = await roomStore.verifyHandleOwnership(userId, deviceKey, googleUid);
+    if (!ownership.authorized) {
+      res.status(403).json({ success: false, error: ownership.reason });
+      return;
+    }
+    const entitlements = await billingService.getEntitlements(userId, deviceKey);
     res.json({ success: true, entitlements });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err.message });
@@ -189,6 +214,12 @@ app.post('/api/billing/verify-purchase', async (req: Request, res: Response) => 
         success: false,
         error: 'userId, productId, and purchaseToken are required',
       });
+      return;
+    }
+    const { deviceKey, googleUid } = readCallerIdentity(req);
+    const ownership = await roomStore.verifyHandleOwnership(String(userId), deviceKey, googleUid);
+    if (!ownership.authorized) {
+      res.status(403).json({ success: false, error: ownership.reason });
       return;
     }
     const result = await billingService.verifyAndApplyPurchase({
@@ -210,8 +241,14 @@ app.post('/api/billing/rewarded-ad', async (req: Request, res: Response) => {
       res.status(400).json({ success: false, error: 'userId is required' });
       return;
     }
+    const { deviceKey, googleUid } = readCallerIdentity(req);
+    const ownership = await roomStore.verifyHandleOwnership(String(userId), deviceKey, googleUid);
+    if (!ownership.authorized) {
+      res.status(403).json({ success: false, error: ownership.reason });
+      return;
+    }
     const normalizedReward = rewardType === 'pro_share_card' ? 'pro_share_card' : 'host_credit';
-    const result = await billingService.claimRewardedAdReward(String(userId), normalizedReward);
+    const result = await billingService.claimRewardedAdReward(String(userId), normalizedReward, deviceKey);
     res.status(result.success ? 200 : 429).json(result);
   } catch (err: any) {
     res.status(500).json({ success: false, error: err.message });
@@ -226,6 +263,7 @@ app.get('/api/ranked/status', async (req: Request, res: Response) => {
       res.status(400).json({ success: false, error: 'userId query parameter is required' });
       return;
     }
+    await rankedService.reconcileOrphanedRun(userId, roomStore);
     const displayName = req.query.displayName ? String(req.query.displayName) : undefined;
     const countryCode = req.query.country ? String(req.query.country) : (req.query.countryCode ? String(req.query.countryCode) : undefined);
     const status = await rankedService.getStatus(userId, { displayName, countryCode });

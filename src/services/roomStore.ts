@@ -24,6 +24,9 @@ export function serializeRoomState(room: RoomState): string {
     players: Object.fromEntries(room.players),
     createdAt: room.createdAt,
     startedAt: room.startedAt,
+    headStartEndsAt: room.headStartEndsAt,
+    lastPingSnapshotAt: room.lastPingSnapshotAt,
+    rankedRecorded: room.rankedRecorded,
   };
   return JSON.stringify(serialized);
 }
@@ -43,6 +46,9 @@ export function deserializeRoomState(jsonString: string): RoomState {
     players: playersMap,
     createdAt: parsed.createdAt,
     startedAt: parsed.startedAt,
+    headStartEndsAt: parsed.headStartEndsAt,
+    lastPingSnapshotAt: parsed.lastPingSnapshotAt,
+    rankedRecorded: parsed.rankedRecorded,
   };
 }
 
@@ -54,9 +60,47 @@ export function deserializeRoomState(jsonString: string): RoomState {
 export class RedisRoomStore {
   private redis: RedisInstance;
   private memoryBackup = new Map<string, { data: string; expiresAt: number }>();
+  private roomLocks = new Map<string, Promise<unknown>>();
+  private handleLocks = new Map<string, Promise<unknown>>();
 
   constructor(redisClient?: RedisInstance) {
     this.redis = redisClient ?? getRedisClient();
+  }
+
+  /**
+   * Serializes read-modify-write operations per room to prevent concurrent clobbering.
+   */
+  public withRoomLock<T>(roomId: string, task: () => Promise<T>): Promise<T> {
+    const key = (roomId || '').trim().toUpperCase();
+    const prev = this.roomLocks.get(key) ?? Promise.resolve();
+    const run = prev.catch(() => undefined).then(task);
+    const tail = run.then(
+      () => undefined,
+      () => undefined
+    );
+    this.roomLocks.set(key, tail);
+    tail.then(() => {
+      if (this.roomLocks.get(key) === tail) {
+        this.roomLocks.delete(key);
+      }
+    });
+    return run;
+  }
+
+  private withHandleLock<T>(handleKey: string, task: () => Promise<T>): Promise<T> {
+    const prev = this.handleLocks.get(handleKey) ?? Promise.resolve();
+    const run = prev.catch(() => undefined).then(task);
+    const tail = run.then(
+      () => undefined,
+      () => undefined
+    );
+    this.handleLocks.set(handleKey, tail);
+    tail.then(() => {
+      if (this.handleLocks.get(handleKey) === tail) {
+        this.handleLocks.delete(handleKey);
+      }
+    });
+    return run;
   }
 
   private getRoomKey(roomId: string): string {
@@ -220,7 +264,7 @@ export class RedisRoomStore {
   /**
    * Returns stored handle metadata from Redis or memory backup.
    */
-  private async getHandleRecord(handle: string): Promise<Record<string, any> | null> {
+  public async getHandleRecord(handle: string): Promise<Record<string, any> | null> {
     const key = this.getHandleKey(handle);
     try {
       const existing = await this.redis.get(key);
@@ -267,66 +311,105 @@ export class RedisRoomStore {
   }
 
   /**
-   * Claims a unique user ID handle permanently and binds it to deviceId.
+   * Verifies handle ownership for claimed `@handle` accounts.
+   * Unclaimed handles (and test IDs without `@` handle registration) remain permitted.
+   */
+  public async verifyHandleOwnership(
+    userId: string,
+    deviceId?: string | null,
+    googleUid?: string | null
+  ): Promise<{ authorized: boolean; reason?: string }> {
+    const raw = (userId || '').trim();
+    if (!raw.startsWith('@')) {
+      return { authorized: true };
+    }
+    const existing = await this.getHandleRecord(raw);
+    if (!existing) {
+      return { authorized: true };
+    }
+    const cleanDev = typeof deviceId === 'string' ? deviceId.trim() : '';
+    const cleanGid = typeof googleUid === 'string' ? googleUid.trim() : '';
+    if (cleanDev && existing.deviceId && existing.deviceId === cleanDev) {
+      return { authorized: true };
+    }
+    if (cleanGid && existing.googleUid && existing.googleUid === cleanGid) {
+      return { authorized: true };
+    }
+    return {
+      authorized: false,
+      reason: `Handle ${raw} is registered to another device/account.`,
+    };
+  }
+
+  /**
+   * Claims a unique user ID handle permanently and binds it to deviceId (and optional googleUid).
    * Once a 2-letter countryCode is fixed on the account, subsequent calls never mutate it.
    */
   async claimHandle(
     handle: string,
     deviceId: string,
     callsign: string,
-    countryCode?: string | null
+    countryCode?: string | null,
+    googleUid?: string | null
   ): Promise<{ success: boolean; error?: string; countryCode?: string | null; regionLocked?: boolean }> {
     const cleanHandle = handle.trim().toLowerCase().replace(/^@/, '');
     const normalized = `@${cleanHandle}`;
     const key = this.getHandleKey(normalized);
 
-    const existing = await this.getHandleRecord(normalized);
-    if (existing && (!deviceId || existing.deviceId !== deviceId)) {
+    return this.withHandleLock(key, async () => {
+      const existing = await this.getHandleRecord(normalized);
+      const cleanGid = typeof googleUid === 'string' ? googleUid.trim() : '';
+      const deviceMatches = Boolean(deviceId && existing?.deviceId === deviceId);
+      const googleMatches = Boolean(cleanGid && existing?.googleUid && existing.googleUid === cleanGid);
+
+      if (existing && !deviceMatches && !googleMatches) {
+        return {
+          success: false,
+          error: `Handle ${normalized} is already taken by another operative.`,
+        };
+      }
+
+      const existingCountry =
+        typeof existing?.countryCode === 'string' && /^[A-Z]{2}$/.test(existing.countryCode) && existing.countryCode !== 'UN'
+          ? existing.countryCode
+          : null;
+      const candidateCountry =
+        typeof countryCode === 'string' && /^[A-Z]{2}$/.test(countryCode.trim().toUpperCase()) && countryCode.trim().toUpperCase() !== 'UN'
+          ? countryCode.trim().toUpperCase()
+          : null;
+
+      // Permanent write-once region lock
+      const lockedCountry = existingCountry ?? candidateCountry;
+      const now = Date.now();
+
+      const payload = JSON.stringify({
+        handle: normalized,
+        deviceId: existing?.deviceId || deviceId,
+        googleUid: cleanGid || existing?.googleUid || null,
+        callsign: callsign.trim(),
+        countryCode: lockedCountry,
+        regionLocked: Boolean(lockedCountry),
+        regionLockedAt: existing?.regionLockedAt ?? (lockedCountry ? now : null),
+        claimedAt: existing?.claimedAt ?? now,
+      });
+
+      this.memoryBackup.set(key, {
+        data: payload,
+        expiresAt: Date.now() + 365 * 24 * 3600 * 1000, // 1 year
+      });
+
+      try {
+        await this.redis.set(key, payload);
+      } catch (err: any) {
+        console.warn(`[RoomStore] Notice: Redis set returned ${err.message}. Maintained in-memory.`);
+      }
+
       return {
-        success: false,
-        error: `Handle ${normalized} is already taken by another operative.`,
+        success: true,
+        countryCode: lockedCountry,
+        regionLocked: Boolean(lockedCountry),
       };
-    }
-
-    const existingCountry =
-      typeof existing?.countryCode === 'string' && /^[A-Z]{2}$/.test(existing.countryCode) && existing.countryCode !== 'UN'
-        ? existing.countryCode
-        : null;
-    const candidateCountry =
-      typeof countryCode === 'string' && /^[A-Z]{2}$/.test(countryCode.trim().toUpperCase()) && countryCode.trim().toUpperCase() !== 'UN'
-        ? countryCode.trim().toUpperCase()
-        : null;
-
-    // Permanent write-once region lock
-    const lockedCountry = existingCountry ?? candidateCountry;
-    const now = Date.now();
-
-    const payload = JSON.stringify({
-      handle: normalized,
-      deviceId,
-      callsign: callsign.trim(),
-      countryCode: lockedCountry,
-      regionLocked: Boolean(lockedCountry),
-      regionLockedAt: existing?.regionLockedAt ?? (lockedCountry ? now : null),
-      claimedAt: existing?.claimedAt ?? now,
     });
-
-    this.memoryBackup.set(key, {
-      data: payload,
-      expiresAt: Date.now() + 365 * 24 * 3600 * 1000, // 1 year
-    });
-
-    try {
-      await this.redis.set(key, payload);
-    } catch (err: any) {
-      console.warn(`[RoomStore] Notice: Redis set returned ${err.message}. Maintained in-memory.`);
-    }
-
-    return {
-      success: true,
-      countryCode: lockedCountry,
-      regionLocked: Boolean(lockedCountry),
-    };
   }
 }
 

@@ -73,6 +73,8 @@ async function saveRecentWaypointCoords(userId: string, checkpoints: CheckpointC
 export interface CreateRoomDto {
   userId: string;
   displayName?: string;
+  deviceId?: string;
+  googleUid?: string;
   config?: Partial<RoomConfig>;
 }
 
@@ -80,6 +82,8 @@ export interface JoinRoomDto {
   roomId: string;
   userId: string;
   displayName?: string;
+  deviceId?: string;
+  googleUid?: string;
   role?: PlayerRole;
 }
 
@@ -120,43 +124,62 @@ export async function emitRunnerPingSnapshot(
   io: SocketIOServer, 
   store: RedisRoomStore
 ): Promise<void> {
-  const room = await store.getRoom(roomId);
-  if (!room || room.status === RoomStatus.ENDED) {
-    stopSnapshotTimer(roomId);
-    return;
-  }
-
-  // Buffer and collect all active runner positions
-  const snapshots: RunnerSnapshot[] = [];
-  for (const player of room.players.values()) {
-    if (player.role === PlayerRole.RUNNER && player.state === PlayerState.ACTIVE && player.lastKnownCoords) {
-      snapshots.push({
-        playerId: player.userId,
-        socketId: player.socketId,
-        displayName: player.displayName || `Runner-${player.userId.slice(0, 4)}`,
-        coords: player.lastKnownCoords,
-        speed: player.speed,
-        capturedAt: player.lastUpdatedAt ?? Date.now(),
-      });
+  const normalizedId = roomId.trim().toUpperCase();
+  const payload = await store.withRoomLock(normalizedId, async (): Promise<RunnerPingSnapshotPayload | null> => {
+    const room = await store.getRoom(normalizedId);
+    if (!room || room.status === RoomStatus.ENDED) {
+      stopSnapshotTimer(normalizedId);
+      return null;
     }
-  }
 
-  const payload: RunnerPingSnapshotPayload = {
-    roomId,
-    timestamp: Date.now(),
-    snapshots,
-  };
-
-  // Asymmetric delivery: Emit ONLY to hunters
-  let hunterCount = 0;
-  for (const [socketId, player] of room.players.entries()) {
-    if (player.role === PlayerRole.HUNTER) {
-      io.to(socketId).emit('runner_ping_snapshot', payload);
-      hunterCount++;
+    const now = Date.now();
+    // Buffer active runners plus recently disconnected runners (prevents toggle-airplane cloaking)
+    const snapshots: RunnerSnapshot[] = [];
+    for (const player of room.players.values()) {
+      const recentlyDisconnected =
+        player.state === PlayerState.DISCONNECTED &&
+        player.disconnectedAt != null &&
+        now - player.disconnectedAt <= 180_000;
+      if (
+        player.role === PlayerRole.RUNNER &&
+        (player.state === PlayerState.ACTIVE || recentlyDisconnected) &&
+        player.lastKnownCoords
+      ) {
+        snapshots.push({
+          playerId: player.userId,
+          socketId: player.socketId,
+          displayName: player.displayName || `Runner-${player.userId.slice(0, 4)}`,
+          coords: player.lastKnownCoords,
+          speed: player.speed,
+          capturedAt: player.lastUpdatedAt ?? now,
+          isDisconnected: player.state === PlayerState.DISCONNECTED,
+        });
+      }
     }
-  }
 
-  console.log(`[Snapshot] Room ${roomId}: broadcasted ${snapshots.length} runner snapshot(s) to ${hunterCount} hunter(s).`);
+    room.lastPingSnapshotAt = now;
+    await store.saveRoom(room);
+
+    let hunterCount = 0;
+    for (const [socketId, player] of room.players.entries()) {
+      if (player.role === PlayerRole.HUNTER) {
+        io.to(socketId).emit('runner_ping_snapshot', {
+          roomId: normalizedId,
+          timestamp: now,
+          snapshots,
+        });
+        hunterCount++;
+      }
+    }
+
+    console.log(`[Snapshot] Room ${normalizedId}: broadcasted ${snapshots.length} runner snapshot(s) to ${hunterCount} hunter(s).`);
+    return {
+      roomId: normalizedId,
+      timestamp: now,
+      snapshots,
+    };
+  });
+  void payload;
 }
 
 /**
@@ -179,12 +202,13 @@ export function ensureSnapshotTimer(
       console.error(`[Snapshot Timer] Error emitting ping in room ${normalizedId}:`, err);
     });
   }, intervalMs);
+  timer.unref();
 
   snapshotTimers.set(normalizedId, timer);
 }
 
 /**
- * Clears and removes a room's snapshot timer.
+ * Clears and removes a room's snapshot, headstart, match, and disconnect timers.
  */
 export function stopSnapshotTimer(roomId: string): void {
   const normalizedId = roomId.trim().toUpperCase();
@@ -199,6 +223,18 @@ export function stopSnapshotTimer(roomId: string): void {
     clearTimeout(matchTimer);
     snapshotTimers.delete(`match_${normalizedId}`);
     console.log(`[Snapshot Timer] Stopped match timer for room ${normalizedId}`);
+  }
+  const headStartTimer = snapshotTimers.get(`headstart_${normalizedId}`);
+  if (headStartTimer) {
+    clearTimeout(headStartTimer);
+    snapshotTimers.delete(`headstart_${normalizedId}`);
+  }
+  const dcPrefix = `disconnect_${normalizedId}_`;
+  for (const [k, t] of Array.from(snapshotTimers.entries())) {
+    if (k.startsWith(dcPrefix)) {
+      clearTimeout(t);
+      snapshotTimers.delete(k);
+    }
   }
 }
 
@@ -311,6 +347,7 @@ export function registerSocketHandlers(io: SocketIOServer, store: RedisRoomStore
           console.error(`[WaypointDash] Time limit check error in ${normalizedId}:`, err);
         });
       }, delayMs);
+      timer.unref();
       snapshotTimers.set(timerKey, timer);
     };
 
@@ -348,13 +385,14 @@ export function registerSocketHandlers(io: SocketIOServer, store: RedisRoomStore
           deviceId: string;
           callsign?: string;
           countryCode?: string;
+          googleUid?: string;
           lat?: number;
           lng?: number;
         },
         callback?: (res: any) => void
       ) => {
         try {
-          const { handle, deviceId, callsign, countryCode, lat, lng } = data;
+          const { handle, deviceId, callsign, countryCode, googleUid, lat, lng } = data;
           if (!handle || !deviceId) {
             callback?.({ success: false, error: 'handle and deviceId are required' });
             return;
@@ -378,7 +416,8 @@ export function registerSocketHandlers(io: SocketIOServer, store: RedisRoomStore
             normalized,
             deviceId,
             callsign || clean,
-            effectiveCountry
+            effectiveCountry,
+            googleUid
           );
           if (result.success && result.countryCode) {
             await rankedService.lockRegionOnce(normalized, result.countryCode, callsign || clean);
@@ -391,14 +430,20 @@ export function registerSocketHandlers(io: SocketIOServer, store: RedisRoomStore
     );
 
     // Monetization & Entitlements Sync (Layers 1, 2, 3)
-    socket.on('get_entitlements', async (data: { userId: string }, callback?: (res: any) => void) => {
+    socket.on('get_entitlements', async (data: { userId: string; deviceKey?: string; deviceId?: string; googleUid?: string }, callback?: (res: any) => void) => {
       try {
         const userId = String(data?.userId || '').trim();
         if (!userId) {
           callback?.({ success: false, error: 'userId is required' });
           return;
         }
-        const entitlements = await billingService.getEntitlements(userId);
+        const devKey = data?.deviceKey || data?.deviceId;
+        const own = await store.verifyHandleOwnership(userId, devKey, data?.googleUid);
+        if (!own.authorized) {
+          callback?.({ success: false, error: own.reason });
+          return;
+        }
+        const entitlements = await billingService.getEntitlements(userId, devKey);
         callback?.({ success: true, entitlements });
       } catch (err: any) {
         callback?.({ success: false, error: err.message });
@@ -408,12 +453,18 @@ export function registerSocketHandlers(io: SocketIOServer, store: RedisRoomStore
     socket.on(
       'verify_play_purchase',
       async (
-        data: { userId: string; productId: string; purchaseToken: string; packageName?: string },
+        data: { userId: string; productId: string; purchaseToken: string; packageName?: string; deviceKey?: string; deviceId?: string; googleUid?: string },
         callback?: (res: any) => void
       ) => {
         try {
           if (!data?.userId || !data?.productId || !data?.purchaseToken) {
             callback?.({ success: false, error: 'userId, productId, and purchaseToken are required' });
+            return;
+          }
+          const devKey = data?.deviceKey || data?.deviceId;
+          const own = await store.verifyHandleOwnership(data.userId, devKey, data?.googleUid);
+          if (!own.authorized) {
+            callback?.({ success: false, error: own.reason });
             return;
           }
           const result = await billingService.verifyAndApplyPurchase(data);
@@ -426,14 +477,20 @@ export function registerSocketHandlers(io: SocketIOServer, store: RedisRoomStore
 
     socket.on(
       'claim_rewarded_ad',
-      async (data: { userId: string; rewardType?: 'host_credit' | 'pro_share_card' }, callback?: (res: any) => void) => {
+      async (data: { userId: string; rewardType?: 'host_credit' | 'pro_share_card'; deviceKey?: string; deviceId?: string; googleUid?: string }, callback?: (res: any) => void) => {
         try {
           if (!data?.userId) {
             callback?.({ success: false, error: 'userId is required' });
             return;
           }
+          const devKey = data?.deviceKey || data?.deviceId;
+          const own = await store.verifyHandleOwnership(data.userId, devKey, data?.googleUid);
+          if (!own.authorized) {
+            callback?.({ success: false, error: own.reason });
+            return;
+          }
           const rewardType = data.rewardType === 'pro_share_card' ? 'pro_share_card' : 'host_credit';
-          const result = await billingService.claimRewardedAdReward(data.userId, rewardType);
+          const result = await billingService.claimRewardedAdReward(data.userId, rewardType, devKey);
           callback?.(result);
         } catch (err: any) {
           callback?.({ success: false, error: err.message });
@@ -448,9 +505,19 @@ export function registerSocketHandlers(io: SocketIOServer, store: RedisRoomStore
      */
     socket.on('create_room', async (data: CreateRoomDto, callback?: (res: any) => void) => {
       try {
-        const { userId, displayName, config } = data;
+        const { userId, displayName, deviceId, googleUid, config } = data;
         if (!userId) {
           callback?.({ success: false, error: 'userId is required' });
+          return;
+        }
+
+        const deviceKey =
+          typeof deviceId === 'string' && deviceId.trim()
+            ? deviceId.trim()
+            : (typeof config?.deviceKey === 'string' ? config.deviceKey.trim() : undefined);
+        const own = await store.verifyHandleOwnership(userId, deviceKey, googleUid);
+        if (!own.authorized) {
+          callback?.({ success: false, error: own.reason });
           return;
         }
 
@@ -459,25 +526,31 @@ export function registerSocketHandlers(io: SocketIOServer, store: RedisRoomStore
         const isSinglePlayer = isRanked || Boolean(config?.is_single_player ?? config?.isSinglePlayer ?? false);
         const isSoloFree = isSinglePlayer && rawMode === GameMode.WAYPOINT_DASH;
 
-        const deviceKey = typeof config?.deviceKey === 'string' ? config.deviceKey.trim() : undefined;
+        let reservedRanked = false;
         if (isRanked) {
-          const rankedGate = await rankedService.canStartRankedToday(userId, Date.now(), deviceKey);
-          if (!rankedGate.allowed) {
+          await rankedService.reconcileOrphanedRun(userId, store);
+          const reservation = await rankedService.reserveRankedStart(userId, deviceKey);
+          if (!reservation.reserved) {
             callback?.({
               success: false,
               code: 'RANKED_DAILY_LIMIT_REACHED',
-              error: rankedGate.reason || 'Daily Ranked attempt already used today.',
+              error: reservation.reason || 'Daily Ranked attempt already used today.',
             });
             return;
           }
+          reservedRanked = true;
         }
 
         const authz = await billingService.authorizeAndConsumeRoomHost(userId, {
           isSinglePlayer: isSoloFree,
           gameMode: rawMode,
+          deviceKey,
         });
 
         if (!authz.allowed) {
+          if (reservedRanked) {
+            await rankedService.releaseRankedReservation(userId, deviceKey);
+          }
           callback?.({
             success: false,
             code: authz.code,
@@ -593,6 +666,7 @@ export function registerSocketHandlers(io: SocketIOServer, store: RedisRoomStore
             isRanked,
             is_ranked: isRanked,
             countryCode: authoritativeCountry,
+            deviceKey,
             maxPlayers: authz.maxPlayers,
             hostTier: authz.hostTier,
           },
@@ -633,7 +707,7 @@ export function registerSocketHandlers(io: SocketIOServer, store: RedisRoomStore
      */
     socket.on('join_room', async (data: JoinRoomDto, callback?: (res: any) => void) => {
       try {
-        const { roomId, userId, displayName, role } = data;
+        const { roomId, userId, displayName, deviceId, googleUid, role } = data;
         const normalizedRoomId = (roomId || '').trim().toUpperCase();
 
         if (!isValidRoomCode(normalizedRoomId)) {
@@ -641,77 +715,97 @@ export function registerSocketHandlers(io: SocketIOServer, store: RedisRoomStore
           return;
         }
 
-        let room = await store.getRoom(normalizedRoomId);
-        if (!room) {
-          if (normalizedRoomId === '4J8TTU') {
-            const defaultRoom: RoomState = {
-              roomId: '4J8TTU',
-              hostId: userId,
-              status: RoomStatus.LOBBY,
-              config: { ...DEFAULT_ROOM_CONFIG },
-              players: new Map(),
-              createdAt: Date.now(),
-            };
-            await store.saveRoom(defaultRoom);
-            room = defaultRoom;
-            console.log(`[Lobby] Default room 4J8TTU auto-provisioned for user ${userId}`);
-          } else {
-            callback?.({ success: false, error: `Room ${normalizedRoomId} not found or expired` });
-            return;
-          }
-        }
-
-        // Corner Case: Purge any stale socket IDs belonging to this user in this room & extract existing state
-        let previousPlayer: Player | undefined;
-        for (const [existingSocketId, existingPlayer] of room.players.entries()) {
-          if (existingPlayer.userId === userId) {
-            previousPlayer = { ...existingPlayer };
-            if (existingSocketId !== socket.id) {
-              room.players.delete(existingSocketId);
-              socketToRoom.delete(existingSocketId);
-              console.log(`[Lobby] Replaced stale socket ${existingSocketId} for user ${userId} in room ${normalizedRoomId}`);
-            }
-          }
-        }
-
-        const isReconnect = !!previousPlayer;
-        // Enforce dynamic room player limit (12 standard / 50 Commander / 1 solo)
-        const roomMaxPlayers = room.config.maxPlayers ?? MAX_PLAYERS_PER_ROOM;
-        const uniqueUserIds = new Set(Array.from(room.players.values()).map(p => p.userId));
-        if (!uniqueUserIds.has(userId) && room.players.size >= roomMaxPlayers) {
-          callback?.({ success: false, error: `Room is full (max ${roomMaxPlayers} players)` });
+        const own = await store.verifyHandleOwnership(userId, deviceId, googleUid);
+        if (!own.authorized) {
+          callback?.({ success: false, error: own.reason });
           return;
         }
-        let playerState = PlayerState.ACTIVE;
-        if (isReconnect && previousPlayer) {
-          // If the player was tagged, maintain that state; otherwise restore to ACTIVE
-          if (previousPlayer.state === PlayerState.TAGGED) {
-            playerState = PlayerState.TAGGED;
-          } else {
-            playerState = PlayerState.ACTIVE;
+
+        const outcome = await store.withRoomLock(normalizedRoomId, async () => {
+          const room = await store.getRoom(normalizedRoomId);
+          if (!room) {
+            return { error: `Room ${normalizedRoomId} not found or expired` };
           }
+
+          // Cancel any pending disconnect grace forfeit timer for this user
+          const dcTimerKey = `disconnect_${normalizedRoomId}_${userId.trim().toLowerCase()}`;
+          const existingDcTimer = snapshotTimers.get(dcTimerKey);
+          if (existingDcTimer) {
+            clearTimeout(existingDcTimer);
+            snapshotTimers.delete(dcTimerKey);
+          }
+
+          // Purge any stale socket IDs belonging to this user in this room & extract existing state
+          let previousPlayer: Player | undefined;
+          for (const [existingSocketId, existingPlayer] of room.players.entries()) {
+            if (existingPlayer.userId === userId) {
+              previousPlayer = { ...existingPlayer };
+              if (existingSocketId !== socket.id) {
+                room.players.delete(existingSocketId);
+                socketToRoom.delete(existingSocketId);
+                console.log(`[Lobby] Replaced stale socket ${existingSocketId} for user ${userId} in room ${normalizedRoomId}`);
+              }
+            }
+          }
+
+          const isReconnect = !!previousPlayer;
+          const roomMaxPlayers = room.config.maxPlayers ?? MAX_PLAYERS_PER_ROOM;
+          const uniqueUserIds = new Set(Array.from(room.players.values()).map((p) => p.userId));
+          if (!uniqueUserIds.has(userId) && room.players.size >= roomMaxPlayers) {
+            return { error: `Room is full (max ${roomMaxPlayers} players)` };
+          }
+
+          const playerState =
+            isReconnect && previousPlayer?.state === PlayerState.TAGGED
+              ? PlayerState.TAGGED
+              : PlayerState.ACTIVE;
+
+          const newPlayer: Player = {
+            socketId: socket.id,
+            userId,
+            displayName: displayName || previousPlayer?.displayName || `Player-${userId.slice(0, 4)}`,
+            role: previousPlayer?.role || role || PlayerRole.RUNNER,
+            state: playerState,
+            disconnectedAt: null,
+            lastKnownCoords: previousPlayer?.lastKnownCoords || null,
+            lastUpdatedAt: previousPlayer?.lastUpdatedAt || null,
+            startCoords: previousPlayer?.startCoords || null,
+            lastCheckpointCoords: previousPlayer?.lastCheckpointCoords || null,
+            lastCheckpointAt: previousPlayer?.lastCheckpointAt || null,
+            cumulativeStepDelta: previousPlayer?.cumulativeStepDelta || 0,
+            lastCheckpointSteps: previousPlayer?.lastCheckpointSteps || 0,
+            hasStepTelemetry: previousPlayer?.hasStepTelemetry,
+            totalOverspeedCount: previousPlayer?.totalOverspeedCount || 0,
+            consecutiveOverspeedCount: previousPlayer?.consecutiveOverspeedCount || 0,
+            isGpsSpoofed: previousPlayer?.isGpsSpoofed,
+            rankedViolationReason: previousPlayer?.rankedViolationReason,
+            completedPhotoHashes: previousPlayer?.completedPhotoHashes,
+            safeRerollsUsed: previousPlayer?.safeRerollsUsed,
+            checkpointQueue: previousPlayer?.checkpointQueue,
+            completedCheckpoints: previousPlayer?.completedCheckpoints,
+            currentCheckpoint: previousPlayer?.currentCheckpoint,
+            finishedAt: previousPlayer?.finishedAt,
+            bonusTimeSec: previousPlayer?.bonusTimeSec,
+            timeExpired: previousPlayer?.timeExpired,
+          };
+
+          room.players.set(socket.id, newPlayer);
+          await store.saveRoom(room);
+          return { room, newPlayer, isReconnect };
+        });
+
+        if ('error' in outcome && outcome.error) {
+          callback?.({ success: false, error: outcome.error });
+          return;
         }
 
-        const newPlayer: Player = {
-          socketId: socket.id,
-          userId,
-          displayName: displayName || previousPlayer?.displayName || `Player-${userId.slice(0, 4)}`,
-          role: previousPlayer?.role || role || PlayerRole.RUNNER,
-          state: playerState,
-          lastKnownCoords: previousPlayer?.lastKnownCoords || null,
-          lastUpdatedAt: previousPlayer?.lastUpdatedAt || null,
-          checkpointQueue: previousPlayer?.checkpointQueue,
-          completedCheckpoints: previousPlayer?.completedCheckpoints,
-          currentCheckpoint: previousPlayer?.currentCheckpoint,
-          finishedAt: previousPlayer?.finishedAt,
-          bonusTimeSec: previousPlayer?.bonusTimeSec,
-          timeExpired: previousPlayer?.timeExpired,
+        const { room, newPlayer, isReconnect } = outcome as {
+          room: RoomState;
+          newPlayer: Player;
+          isReconnect: boolean;
         };
 
-        room.players.set(socket.id, newPlayer);
         socketToRoom.set(socket.id, normalizedRoomId);
-        await store.saveRoom(room); // Persists to Redis with 10-day TTL
-
         socket.join(`room:${normalizedRoomId}`);
         socket.join(normalizedRoomId);
 
@@ -730,7 +824,6 @@ export function registerSocketHandlers(io: SocketIOServer, store: RedisRoomStore
         callback?.(responsePayload);
 
         if (isReconnect && room.status !== RoomStatus.LOBBY) {
-          // Mid-match reconnection: broadcast player_reconnected
           io.to(`room:${normalizedRoomId}`).emit('player_reconnected', {
             roomId: normalizedRoomId,
             player: newPlayer,
@@ -765,27 +858,38 @@ export function registerSocketHandlers(io: SocketIOServer, store: RedisRoomStore
 
     /**
      * SET_ROLE:
-     * Sets role ('Hunter', 'Runner', 'Spectator', 'None')
+     * Sets role ('Hunter', 'Runner', 'Spectator', 'None') strictly in LOBBY state.
      */
     socket.on('set_role', async (data: SetRoleDto, callback?: (res: any) => void) => {
       try {
         const { roomId, role } = data;
         const normalizedRoomId = (roomId || '').trim().toUpperCase();
-        const room = await store.getRoom(normalizedRoomId);
-
-        if (!room) {
-          callback?.({ success: false, error: 'Room not found' });
+        if (!Object.values(PlayerRole).includes(role)) {
+          callback?.({ success: false, error: 'Invalid player role' });
           return;
         }
 
-        const player = room.players.get(socket.id);
-        if (!player) {
-          callback?.({ success: false, error: 'Player not found in room' });
+        const outcome = await store.withRoomLock(normalizedRoomId, async () => {
+          const room = await store.getRoom(normalizedRoomId);
+          if (!room) {
+            return { error: 'Room not found' };
+          }
+          if (room.status !== RoomStatus.LOBBY) {
+            return { error: 'Roles cannot be changed after the match has started' };
+          }
+          const player = room.players.get(socket.id);
+          if (!player) {
+            return { error: 'Player not found in room' };
+          }
+          player.role = role;
+          await store.saveRoom(room);
+          return { ok: true };
+        });
+
+        if ('error' in outcome && outcome.error) {
+          callback?.({ success: false, error: outcome.error });
           return;
         }
-
-        player.role = role;
-        await store.saveRoom(room);
 
         io.to(`room:${normalizedRoomId}`).emit('player_role_updated', {
           roomId: normalizedRoomId,
@@ -842,7 +946,8 @@ export function registerSocketHandlers(io: SocketIOServer, store: RedisRoomStore
         if (isWaypointMode) {
           const isRankedRoom = Boolean(room.config.isRanked || room.config.is_ranked);
           if (isRankedRoom) {
-            const rankedGate = await rankedService.canStartRankedToday(room.hostId);
+            const devKey = typeof room.config.deviceKey === 'string' ? room.config.deviceKey : undefined;
+            const rankedGate = await rankedService.canStartRankedToday(room.hostId, Date.now(), devKey);
             if (!rankedGate.allowed) {
               callback?.({
                 success: false,
@@ -991,9 +1096,9 @@ export function registerSocketHandlers(io: SocketIOServer, store: RedisRoomStore
             });
             console.log(`[Lobby] Role Roulette: Assigned ${targetHunterCount} SEEKER/HUNTER(s). Remaining ${playerEntries.length - targetHunterCount} as RUNNERS.`);
           } else {
-            // Ensure hunters never exceed target count and at least 1 runner always exists
-            if (currentHunters.length > targetHunterCount || currentHunters.length >= playerEntries.length) {
-              const allowedHunterEntries = currentHunters.slice(0, targetHunterCount);
+            // Preserve explicitly assigned Hunters in Lobby while guaranteeing >= 1 Runner whenever 2+ players exist
+            if (currentHunters.length > maxAllowedHunters) {
+              const allowedHunterEntries = currentHunters.slice(0, maxAllowedHunters);
               const allowedHunterIds = new Set(allowedHunterEntries.map(([sId]) => sId));
               playerEntries.forEach(([sId, p]) => {
                 p.role = allowedHunterIds.has(sId) ? PlayerRole.HUNTER : PlayerRole.RUNNER;
@@ -1048,14 +1153,38 @@ export function registerSocketHandlers(io: SocketIOServer, store: RedisRoomStore
             console.log(`[Stealth] Match duration expired in room ${normalizedRoomId}. Result: ${winPayload.winnerRole} Victory.`);
           }, durationMs);
 
+          stealthTimer.unref();
           snapshotTimers.set(`match_${normalizedRoomId}`, stealthTimer);
         }
 
-        room.status = (isWaypointMode || (room.config.headStartSec || 0) <= 0)
-          ? RoomStatus.ACTIVE 
-          : RoomStatus.HEAD_START;
+        const headStartSec = !isWaypointMode ? Math.max(0, Number(room.config.headStartSec || 0)) : 0;
+        room.status = headStartSec <= 0 ? RoomStatus.ACTIVE : RoomStatus.HEAD_START;
         room.startedAt = Date.now();
+        room.headStartEndsAt = headStartSec > 0 ? room.startedAt + headStartSec * 1000 : null;
         await store.saveRoom(room);
+
+        if (headStartSec > 0) {
+          const hsTimer = setTimeout(async () => {
+            await store.withRoomLock(normalizedRoomId, async () => {
+              const curr = await store.getRoom(normalizedRoomId);
+              if (!curr || curr.status !== RoomStatus.HEAD_START) return;
+              curr.status = RoomStatus.ACTIVE;
+              curr.headStartEndsAt = null;
+              await store.saveRoom(curr);
+              io.to(`room:${normalizedRoomId}`).emit('head_start_ended', {
+                roomId: normalizedRoomId,
+                status: RoomStatus.ACTIVE,
+                timestamp: Date.now(),
+              });
+              io.to(`room:${normalizedRoomId}`).emit('room_status_updated', {
+                roomId: normalizedRoomId,
+                status: RoomStatus.ACTIVE,
+              });
+            });
+          }, headStartSec * 1000);
+          hsTimer.unref();
+          snapshotTimers.set(`headstart_${normalizedRoomId}`, hsTimer);
+        }
 
         // Start runner ping snapshot scheduler for Hunters in stealth mode if ping is enabled
         if (!isWaypointMode && room.config.pingEnabled !== false) {
@@ -1147,7 +1276,9 @@ export function registerSocketHandlers(io: SocketIOServer, store: RedisRoomStore
           return;
         }
 
-        const room = await store.getRoom(normalizedRoomId);
+        const roomIdLocked = normalizedRoomId;
+        await store.withRoomLock(roomIdLocked, async () => {
+        const room = await store.getRoom(roomIdLocked);
         if (!room) {
           callback?.({ success: false, error: 'Room expired or not found', alertMessage: "Blurry. Try again." });
           return;
@@ -1211,8 +1342,9 @@ export function registerSocketHandlers(io: SocketIOServer, store: RedisRoomStore
         }
 
         // Anti-Cheat: Authoritative distance verification to active checkpoint
-        // In Ranked, require server-observed location_update track (ignore self-reported submit_photo coords).
-        const playerCoords = isRankedRoom ? player.lastKnownCoords : (data?.coords || player.lastKnownCoords);
+        // In Ranked, require server-observed location_update track strictly.
+        // In Casual, prefer server-observed track once GPS telemetry has started cleanly.
+        const playerCoords = player.lastKnownCoords ?? (isRankedRoom ? null : data?.coords);
         if (isRankedRoom && !playerCoords) {
           player.isSubmittingPhoto = false;
           callback?.({
@@ -1493,6 +1625,7 @@ export function registerSocketHandlers(io: SocketIOServer, store: RedisRoomStore
           rankedSummary,
           alertMessage: isQueueEmpty ? "Done. Go catch your breath." : successMsg,
         });
+        });
       } catch (err: any) {
         console.error('[submit_photo] Error:', err);
         socket.emit('photo_rejected', {
@@ -1514,30 +1647,55 @@ export function registerSocketHandlers(io: SocketIOServer, store: RedisRoomStore
      */
     socket.on('add_test_player', async (data: { roomId: string; displayName?: string }, callback?: (res: any) => void) => {
       try {
-        const { roomId, displayName } = data;
-        const normalizedRoomId = (roomId || '').trim().toUpperCase();
-        const room = await store.getRoom(normalizedRoomId);
-        if (!room) {
-          callback?.({ success: false, error: 'Room not found' });
+        if (
+          process.env.NODE_ENV === 'production' &&
+          process.env.ALLOW_TEST_PLAYERS !== 'true' &&
+          process.env.USE_REDIS_MOCK !== 'true'
+        ) {
+          callback?.({ success: false, error: 'Simulated operatives are disabled in production' });
           return;
         }
+        const { roomId, displayName } = data;
+        const normalizedRoomId = (roomId || '').trim().toUpperCase();
+        const outcome = await store.withRoomLock(normalizedRoomId, async () => {
+          const room = await store.getRoom(normalizedRoomId);
+          if (!room) return { error: 'Room not found' };
+          const caller = room.players.get(socket.id);
+          if (!caller || caller.userId !== room.hostId) {
+            return { error: 'Only the room host can add test operatives' };
+          }
+          if (room.status !== RoomStatus.LOBBY) {
+            return { error: 'Cannot add simulated operatives after game start' };
+          }
 
-        const botId = `bot_${Date.now().toString().slice(-4)}`;
-        const botNames = ['Viper_02', 'Shadow_03', 'Ghost_04', 'Phantom_05'];
-        const chosenName = displayName || botNames[room.players.size % botNames.length];
-        
-        const testPlayer: Player = {
-          socketId: `sim_${botId}`,
-          userId: botId,
-          displayName: chosenName,
-          role: PlayerRole.RUNNER,
-          state: PlayerState.ACTIVE,
-          lastKnownCoords: room.config.geofenceCenter ? { ...room.config.geofenceCenter } : null,
-          lastUpdatedAt: Date.now(),
+          const botId = `bot_${Date.now().toString().slice(-4)}`;
+          const botNames = ['Viper_02', 'Shadow_03', 'Ghost_04', 'Phantom_05'];
+          const chosenName = displayName || botNames[room.players.size % botNames.length];
+
+          const testPlayer: Player = {
+            socketId: `sim_${botId}`,
+            userId: botId,
+            displayName: chosenName,
+            role: PlayerRole.RUNNER,
+            state: PlayerState.ACTIVE,
+            lastKnownCoords: room.config.geofenceCenter ? { ...room.config.geofenceCenter } : null,
+            lastUpdatedAt: Date.now(),
+          };
+
+          room.players.set(testPlayer.socketId, testPlayer);
+          await store.saveRoom(room);
+          return { room, testPlayer, chosenName };
+        });
+
+        if ('error' in outcome && outcome.error) {
+          callback?.({ success: false, error: outcome.error });
+          return;
+        }
+        const { room, testPlayer, chosenName } = outcome as {
+          room: RoomState;
+          testPlayer: Player;
+          chosenName: string;
         };
-
-        room.players.set(testPlayer.socketId, testPlayer);
-        await store.saveRoom(room);
 
         io.to(`room:${normalizedRoomId}`).emit('player_joined', {
           roomId: normalizedRoomId,
@@ -1673,6 +1831,7 @@ export function registerSocketHandlers(io: SocketIOServer, store: RedisRoomStore
         }
 
         const normalizedRoomId = roomId.trim().toUpperCase();
+        await store.withRoomLock(normalizedRoomId, async () => {
         const room = await store.getRoom(normalizedRoomId);
         if (!room) {
           callback?.({ success: false, error: 'Room not found' });
@@ -1701,9 +1860,11 @@ export function registerSocketHandlers(io: SocketIOServer, store: RedisRoomStore
             type: 'GPS_SPOOFING',
             message: 'GPS Spoofing detected. Disable mock locations to continue playing.',
           });
-        } else if (!isRankedRoom) {
+        } else if (!isRankedRoom && room.status === RoomStatus.LOBBY) {
+          // Only allow clearing mock flag back to clean before match starts
           player.isGpsSpoofed = false;
         }
+        player.disconnectedAt = null;
 
         if (typeof (data as any)?.stepDelta === 'number' && Number.isFinite((data as any).stepDelta)) {
           player.cumulativeStepDelta = Math.max(player.cumulativeStepDelta || 0, (data as any).stepDelta);
@@ -2015,6 +2176,7 @@ export function registerSocketHandlers(io: SocketIOServer, store: RedisRoomStore
           calculatedSpeed: speedVerification.calculatedSpeed,
           overspeedViolation: isOverspeed
         });
+        });
       } catch (err: any) {
         console.error('[location_update] Error:', err);
         callback?.({ success: false, error: err.message });
@@ -2022,16 +2184,29 @@ export function registerSocketHandlers(io: SocketIOServer, store: RedisRoomStore
     });
 
     /**
-     * TRIGGER_PING_SNAPSHOT (Manual / Test Hook):
-     * Allows immediate emission of a runner_ping_snapshot to hunters
-     * without waiting for the 180s timer.
+     * TRIGGER_PING_SNAPSHOT:
+     * Hunter-only cooldown-protected trigger of runner_ping_snapshot.
      */
     socket.on('trigger_ping_snapshot', async (data: { roomId: string }, callback?: (res: any) => void) => {
       try {
-        const normalizedRoomId = (data.roomId || '').trim().toUpperCase();
+        const normalizedRoomId = (data?.roomId || '').trim().toUpperCase();
         const room = await store.getRoom(normalizedRoomId);
-        if (room && room.config.pingEnabled === false) {
+        if (!room || (room.status !== RoomStatus.ACTIVE && room.status !== RoomStatus.HEAD_START)) {
+          callback?.({ success: false, error: 'Active room not found' });
+          return;
+        }
+        if (room.config.pingEnabled === false) {
           callback?.({ success: false, error: 'Ping is disabled in room settings' });
+          return;
+        }
+        const caller = room.players.get(socket.id);
+        if (!caller || caller.role !== PlayerRole.HUNTER) {
+          callback?.({ success: false, error: 'Only Hunters can request radar ping snapshots' });
+          return;
+        }
+        const minCooldownMs = Math.max(10_000, Math.floor((room.config.pingIntervalSec || 180) * 1000 * 0.8));
+        if (room.lastPingSnapshotAt && Date.now() - room.lastPingSnapshotAt < minCooldownMs) {
+          callback?.({ success: false, error: 'Ping cooldown active' });
           return;
         }
         await emitRunnerPingSnapshot(normalizedRoomId, io, store);
@@ -2044,92 +2219,127 @@ export function registerSocketHandlers(io: SocketIOServer, store: RedisRoomStore
     /**
      * PLAYER:TAGGED:
      * Runner confirms being physically tagged.
-     * Transitions player to TAGGED state and SPECTATOR role in Redis,
-     * broadcasts 'player_tagged' to room, and sends confirmation.
+     * Enforces active match status, active Runner role, and proximity verification when GPS coords are available.
      */
     socket.on('player:tagged', async (data?: { roomId?: string }, callback?: (res: any) => void) => {
       try {
-        let normalizedRoomId = data?.roomId?.trim().toUpperCase();
-        let room: RoomState | null = null;
-
-        if (normalizedRoomId) {
-          room = await store.getRoom(normalizedRoomId);
-        } else {
+        let normalizedRoomId = data?.roomId?.trim().toUpperCase() || socketToRoom.get(socket.id);
+        if (!normalizedRoomId) {
           for (const r of socket.rooms) {
             if (r.startsWith('room:')) {
               normalizedRoomId = r.replace('room:', '');
-              room = await store.getRoom(normalizedRoomId);
               break;
             }
           }
         }
 
-        if (!room || !normalizedRoomId) {
+        if (!normalizedRoomId) {
           callback?.({ success: false, error: 'Room not found' });
           return;
         }
 
-        const player = room.players.get(socket.id);
-        if (!player) {
-          callback?.({ success: false, error: 'Player not found in room' });
-          return;
-        }
+        const outcome = await store.withRoomLock(normalizedRoomId, async () => {
+          const room = await store.getRoom(normalizedRoomId!);
+          if (!room) {
+            return { error: 'Room not found' };
+          }
+          if (room.status !== RoomStatus.ACTIVE) {
+            return {
+              error: room.status === RoomStatus.HEAD_START
+                ? 'Head start grace period is still active'
+                : 'Match is not active',
+            };
+          }
 
-        player.state = PlayerState.TAGGED;
-        player.role = PlayerRole.SPECTATOR;
-        await store.saveRoom(room);
+          const player = room.players.get(socket.id);
+          if (!player) {
+            return { error: 'Player not found in room' };
+          }
+          if (player.role !== PlayerRole.RUNNER || player.state !== PlayerState.ACTIVE) {
+            return { error: 'Only active Runners can be tagged' };
+          }
 
-        console.log(`[Tag] Player ${player.displayName} (${player.userId}) tagged in room ${normalizedRoomId}`);
+          // Proximity guard when Runner & at least one Hunter have recent GPS coordinates
+          const now = Date.now();
+          const runnerPos = player.lastKnownCoords;
+          const runnerFresh = Boolean(runnerPos && player.lastUpdatedAt && now - player.lastUpdatedAt <= 300_000);
+          if (runnerFresh && runnerPos) {
+            const freshHunters = Array.from(room.players.values()).filter(
+              (p) =>
+                p.role === PlayerRole.HUNTER &&
+                p.lastKnownCoords &&
+                p.lastUpdatedAt &&
+                now - p.lastUpdatedAt <= 300_000
+            );
+            if (freshHunters.length > 0) {
+              const nearestHunterDist = Math.min(
+                ...freshHunters.map((h) => calculateHaversineDistanceMeters(runnerPos, h.lastKnownCoords!))
+              );
+              if (nearestHunterDist > 75.0) {
+                console.warn(`[Anti-Cheat] Rejected remote player:tagged (${nearestHunterDist.toFixed(1)}m from nearest hunter)`);
+                return { error: `Too far from any Hunter to be tagged (${nearestHunterDist.toFixed(0)}m away)` };
+              }
+            }
+          }
 
-        io.to(`room:${normalizedRoomId}`).emit('player_tagged', {
-          roomId: normalizedRoomId,
-          socketId: socket.id,
-          userId: player.userId,
-          displayName: player.displayName,
-          state: player.state,
-          role: player.role,
+          player.state = PlayerState.TAGGED;
+          player.role = PlayerRole.SPECTATOR;
+          await store.saveRoom(room);
+
+          console.log(`[Tag] Player ${player.displayName} (${player.userId}) tagged in room ${normalizedRoomId}`);
+
+          io.to(`room:${normalizedRoomId}`).emit('player_tagged', {
+            roomId: normalizedRoomId,
+            socketId: socket.id,
+            userId: player.userId,
+            displayName: player.displayName,
+            state: player.state,
+            role: player.role,
+          });
+
+          if (room.config.mode !== 'WAYPOINT_DASH') {
+            const remainingActiveRunners = Array.from(room.players.values()).filter(
+              (p) => p.role === PlayerRole.RUNNER && p.state === PlayerState.ACTIVE
+            );
+
+            if (remainingActiveRunners.length === 0) {
+              room.status = RoomStatus.ENDED;
+              await store.saveRoom(room);
+              stopSnapshotTimer(normalizedRoomId!);
+
+              const winPayload = {
+                roomId: normalizedRoomId,
+                winnerRole: 'Hunter',
+                winnerName: 'Hunters',
+                winCondition: 'ALL_RUNNERS_TAGGED',
+                message: 'All runners have been eliminated! Hunters win.',
+                status: RoomStatus.ENDED,
+                completedAt: Date.now(),
+              };
+
+              io.to(`room:${normalizedRoomId}`).emit('game_ended', winPayload);
+              io.to(`room:${normalizedRoomId}`).emit('stealth_game_over', winPayload);
+              console.log(`[Tag] All runners eliminated in room ${normalizedRoomId}. Hunters win!`);
+            }
+          }
+
+          return { player };
         });
 
-        // Authoritative Check: In stealth mode, check if all runners are now tagged / eliminated!
-        if (room.config.mode !== 'WAYPOINT_DASH') {
-          const remainingActiveRunners = Array.from(room.players.values()).filter(
-            p => p.role === PlayerRole.RUNNER && p.state === PlayerState.ACTIVE
-          );
-
-          if (remainingActiveRunners.length === 0) {
-            room.status = RoomStatus.ENDED;
-            await store.saveRoom(room);
-            stopSnapshotTimer(normalizedRoomId);
-            const matchTimerKey = `match_${normalizedRoomId}`;
-            if (snapshotTimers.has(matchTimerKey)) {
-              clearTimeout(snapshotTimers.get(matchTimerKey));
-              snapshotTimers.delete(matchTimerKey);
-            }
-
-            const winPayload = {
-              roomId: normalizedRoomId,
-              winnerRole: 'Hunter',
-              winnerName: 'Hunters',
-              winCondition: 'ALL_RUNNERS_TAGGED',
-              message: 'All runners have been eliminated! Hunters win.',
-              status: RoomStatus.ENDED,
-              completedAt: Date.now(),
-            };
-
-            io.to(`room:${normalizedRoomId}`).emit('game_ended', winPayload);
-            io.to(`room:${normalizedRoomId}`).emit('stealth_game_over', winPayload);
-            console.log(`[Tag] All runners eliminated in room ${normalizedRoomId}. Hunters win!`);
-          }
+        if ('error' in outcome && outcome.error) {
+          callback?.({ success: false, error: outcome.error });
+          return;
         }
+        const { player } = outcome as { player: Player };
 
-        callback?.({ 
-          success: true, 
+        callback?.({
+          success: true,
           message: 'Tag confirmed. Switched to Spectator mode.',
           player: {
             ...player,
             state: player.state,
             role: player.role,
-          }
+          },
         });
       } catch (err: any) {
         console.error('[player:tagged] Error:', err);
@@ -2382,7 +2592,9 @@ export function registerSocketHandlers(io: SocketIOServer, store: RedisRoomStore
         socket.leave(`room:${normalizedRoomId}`);
         socket.leave(normalizedRoomId);
 
-        const room = await store.getRoom(normalizedRoomId);
+        const roomIdLocked = normalizedRoomId;
+        await store.withRoomLock(roomIdLocked, async () => {
+        const room = await store.getRoom(roomIdLocked);
         if (!room) {
           callback?.({ success: true, message: 'Room already removed' });
           return;
@@ -2396,29 +2608,32 @@ export function registerSocketHandlers(io: SocketIOServer, store: RedisRoomStore
 
         const isHost = player.userId === room.hostId;
         if (isHost && room.status === RoomStatus.LOBBY) {
-          stopSnapshotTimer(normalizedRoomId);
-          await store.deleteRoom(normalizedRoomId);
-          console.log(`[Lobby] Host left. Room ${normalizedRoomId} closed.`);
-          io.to(`room:${normalizedRoomId}`).emit('room_closed', {
-            roomId: normalizedRoomId,
+          stopSnapshotTimer(roomIdLocked);
+          if (room.config.isRanked || room.config.is_ranked) {
+            await rankedService.releaseRankedReservation(room.hostId, room.config.deviceKey);
+          }
+          await store.deleteRoom(roomIdLocked);
+          console.log(`[Lobby] Host left. Room ${roomIdLocked} closed.`);
+          io.to(`room:${roomIdLocked}`).emit('room_closed', {
+            roomId: roomIdLocked,
             reason: 'Host closed the room',
           });
-          io.to(normalizedRoomId).emit('room_closed', {
-            roomId: normalizedRoomId,
+          io.to(roomIdLocked).emit('room_closed', {
+            roomId: roomIdLocked,
             reason: 'Host closed the room',
           });
         } else {
           room.players.delete(socket.id);
           await store.saveRoom(room);
-          console.log(`[Lobby] Player ${player.displayName} left room ${normalizedRoomId}`);
-          io.to(`room:${normalizedRoomId}`).emit('player_left', {
-            roomId: normalizedRoomId,
+          console.log(`[Lobby] Player ${player.displayName} left room ${roomIdLocked}`);
+          io.to(`room:${roomIdLocked}`).emit('player_left', {
+            roomId: roomIdLocked,
             socketId: socket.id,
             userId: player.userId,
             displayName: player.displayName,
           });
-          io.to(normalizedRoomId).emit('player_left', {
-            roomId: normalizedRoomId,
+          io.to(roomIdLocked).emit('player_left', {
+            roomId: roomIdLocked,
             socketId: socket.id,
             userId: player.userId,
             displayName: player.displayName,
@@ -2426,6 +2641,7 @@ export function registerSocketHandlers(io: SocketIOServer, store: RedisRoomStore
         }
 
         callback?.({ success: true });
+        });
       } catch (err: any) {
         console.error('[leave_room] Error:', err);
         callback?.({ success: false, error: err.message });
@@ -2434,7 +2650,7 @@ export function registerSocketHandlers(io: SocketIOServer, store: RedisRoomStore
 
     /**
      * DISCONNECT:
-     * Authoritatively cleans up socket from active rooms or marks disconnected.
+     * Authoritatively cleans up socket from active rooms or marks disconnected with grace forfeit.
      */
     socket.on('disconnect', async () => {
       console.log(`[Socket.IO] Client disconnected: ${socket.id}`);
@@ -2443,54 +2659,116 @@ export function registerSocketHandlers(io: SocketIOServer, store: RedisRoomStore
       socketToRoom.delete(socket.id);
 
       try {
-        const room = await store.getRoom(roomId);
-        if (!room) return;
+        await store.withRoomLock(roomId, async () => {
+          const room = await store.getRoom(roomId);
+          if (!room) return;
 
-        const player = room.players.get(socket.id);
-        if (!player) return;
+          const player = room.players.get(socket.id);
+          if (!player) return;
 
-        const isHost = player.userId === room.hostId;
-        if (room.status === RoomStatus.LOBBY) {
-          if (isHost) {
-            stopSnapshotTimer(roomId);
-            await store.deleteRoom(roomId);
-            console.log(`[Lobby] Host socket ${socket.id} disconnected. Closing room ${roomId}.`);
-            io.to(`room:${roomId}`).emit('room_closed', {
-              roomId,
-              reason: 'Host disconnected from lobby',
-            });
-            io.to(roomId).emit('room_closed', {
-              roomId,
-              reason: 'Host disconnected from lobby',
-            });
+          const isHost = player.userId === room.hostId;
+          if (room.status === RoomStatus.LOBBY) {
+            if (isHost) {
+              stopSnapshotTimer(roomId);
+              if (room.config.isRanked || room.config.is_ranked) {
+                await rankedService.releaseRankedReservation(room.hostId, room.config.deviceKey);
+              }
+              await store.deleteRoom(roomId);
+              console.log(`[Lobby] Host socket ${socket.id} disconnected. Closing room ${roomId}.`);
+              io.to(`room:${roomId}`).emit('room_closed', {
+                roomId,
+                reason: 'Host disconnected from lobby',
+              });
+              io.to(roomId).emit('room_closed', {
+                roomId,
+                reason: 'Host disconnected from lobby',
+              });
+            } else {
+              room.players.delete(socket.id);
+              await store.saveRoom(room);
+              console.log(`[Lobby] Player ${player.displayName} disconnected. Removed from room ${roomId}.`);
+              io.to(`room:${roomId}`).emit('player_left', {
+                roomId,
+                socketId: socket.id,
+                userId: player.userId,
+                displayName: player.displayName,
+              });
+              io.to(roomId).emit('player_left', {
+                roomId,
+                socketId: socket.id,
+                userId: player.userId,
+                displayName: player.displayName,
+              });
+            }
           } else {
-            room.players.delete(socket.id);
+            // Mid-match: mark player DISCONNECTED with timestamp & start 120s grace forfeit for active Stealth Runners
+            player.state = PlayerState.DISCONNECTED;
+            player.disconnectedAt = Date.now();
             await store.saveRoom(room);
-            console.log(`[Lobby] Player ${player.displayName} disconnected. Removed from room ${roomId}.`);
-            io.to(`room:${roomId}`).emit('player_left', {
+            io.to(`room:${roomId}`).emit('player_disconnected', {
               roomId,
               socketId: socket.id,
               userId: player.userId,
               displayName: player.displayName,
             });
-            io.to(roomId).emit('player_left', {
-              roomId,
-              socketId: socket.id,
-              userId: player.userId,
-              displayName: player.displayName,
-            });
+
+            if (room.config.mode !== 'WAYPOINT_DASH' && player.role === PlayerRole.RUNNER) {
+              const dcTimerKey = `disconnect_${roomId}_${player.userId.trim().toLowerCase()}`;
+              if (snapshotTimers.has(dcTimerKey)) {
+                clearTimeout(snapshotTimers.get(dcTimerKey));
+              }
+              const dcTimer = setTimeout(async () => {
+                snapshotTimers.delete(dcTimerKey);
+                await store.withRoomLock(roomId, async () => {
+                  const curr = await store.getRoom(roomId);
+                  if (!curr || curr.status === RoomStatus.ENDED) return;
+                  const targetEntry = Array.from(curr.players.entries()).find(
+                    ([_, p]) => p.userId === player.userId
+                  );
+                  if (!targetEntry) return;
+                  const [tSock, tPlayer] = targetEntry;
+                  if (tPlayer.state !== PlayerState.DISCONNECTED) return;
+
+                  tPlayer.state = PlayerState.TAGGED;
+                  tPlayer.role = PlayerRole.SPECTATOR;
+                  await store.saveRoom(curr);
+
+                  io.to(`room:${roomId}`).emit('player_tagged', {
+                    roomId,
+                    socketId: tSock,
+                    userId: tPlayer.userId,
+                    displayName: tPlayer.displayName,
+                    state: tPlayer.state,
+                    role: tPlayer.role,
+                    reason: 'DISCONNECT_FORFEIT',
+                  });
+
+                  const survivingRunners = Array.from(curr.players.values()).filter(
+                    (p) => p.role === PlayerRole.RUNNER && p.state === PlayerState.ACTIVE
+                  );
+                  if (survivingRunners.length === 0) {
+                    curr.status = RoomStatus.ENDED;
+                    await store.saveRoom(curr);
+                    stopSnapshotTimer(roomId);
+                    const winPayload = {
+                      roomId,
+                      winnerRole: 'Hunter',
+                      winnerName: 'Hunters',
+                      winCondition: 'ALL_RUNNERS_TAGGED',
+                      message: 'All runners have been eliminated! Hunters win.',
+                      status: RoomStatus.ENDED,
+                      completedAt: Date.now(),
+                    };
+                    io.to(`room:${roomId}`).emit('game_ended', winPayload);
+                    io.to(`room:${roomId}`).emit('stealth_game_over', winPayload);
+                  }
+                });
+              }, 120_000);
+              dcTimer.unref();
+              snapshotTimers.set(dcTimerKey, dcTimer);
+            }
           }
-        } else {
-          // Mid-match: mark player state as disconnected
-          player.state = PlayerState.DISCONNECTED;
-          await store.saveRoom(room);
-          io.to(`room:${roomId}`).emit('player_disconnected', {
-            roomId,
-            socketId: socket.id,
-            userId: player.userId,
-            displayName: player.displayName,
-          });
-        }
+        });
       } catch (err: any) {
         console.error(`[disconnect] Error cleaning up socket ${socket.id}:`, err);
       }

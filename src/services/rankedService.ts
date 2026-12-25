@@ -1,4 +1,10 @@
 import { getRedisClient } from './redis';
+import type { RoomState } from '../types/game.types';
+
+export interface MinimalRoomStoreReader {
+  getRoom(roomId: string): Promise<RoomState | null>;
+  saveRoom(room: RoomState): Promise<void>;
+}
 
 export const RANKED_DURATION_SEC = 1200; // 20-minute Waypoint Ranked run
 export const RANKED_RADIUS_METERS = 1000; // 1km runnable tactical sector
@@ -212,6 +218,7 @@ export class RankedService {
   private memoryDailyBoards = new Map<string, RankedDailyEntry[]>();
   private memorySeasonBoard: RankedSeasonEntry[] = [];
   private memoryDeviceLocks = new Set<string>();
+  private memoryPendingLocks = new Set<string>();
 
   private async readRawProfile(userId: string): Promise<RankedPlayerProfile | null> {
     const key = `${KEY_PROFILE_PREFIX}${normalizeUserKey(userId)}`;
@@ -391,6 +398,136 @@ export class RankedService {
     return `ranked:device:${dayKey}:${clean}`;
   }
 
+  private pendingUserKey(dayKey: string, userId: string): string {
+    return `ranked:pending:${dayKey}:u:${normalizeUserKey(userId)}`;
+  }
+
+  private pendingDeviceKey(dayKey: string, deviceKey: string): string {
+    const clean = deviceKey.trim().toLowerCase().replace(/[^a-z0-9_-]/g, '');
+    return `ranked:pending:${dayKey}:d:${clean}`;
+  }
+
+  /**
+   * Acquires a short-lived reservation during `create_room` to close the TOCTOU window
+   * before `start_game` marks `lastStartedDayKey`.
+   */
+  public async reserveRankedStart(
+    userId: string,
+    deviceKey?: string,
+    now = Date.now()
+  ): Promise<{ reserved: boolean; reason?: string }> {
+    const gate = await this.canStartRankedToday(userId, now, deviceKey);
+    if (!gate.allowed) {
+      return { reserved: false, reason: gate.reason };
+    }
+
+    const uKey = this.pendingUserKey(gate.dayKey, userId);
+    if (this.memoryPendingLocks.has(uKey)) {
+      return { reserved: false, reason: 'A Waypoint Ranked session is already initializing for this account.' };
+    }
+
+    let redisReserved = false;
+    try {
+      const ok = await getRedisClient().set(uKey, '1', 'EX', 120, 'NX');
+      if (ok !== 'OK') {
+        return { reserved: false, reason: 'A Waypoint Ranked session is already initializing for this account.' };
+      }
+      redisReserved = true;
+    } catch {
+      // Fallback to in-memory lock
+    }
+
+    const hasDev = Boolean(deviceKey && deviceKey.trim().length >= 6);
+    const dKey = hasDev ? this.pendingDeviceKey(gate.dayKey, deviceKey!) : null;
+    if (dKey) {
+      if (this.memoryPendingLocks.has(dKey)) {
+        if (redisReserved) {
+          try { await getRedisClient().del(uKey); } catch {}
+        }
+        return { reserved: false, reason: 'A Waypoint Ranked session is already initializing on this device.' };
+      }
+      try {
+        const okDev = await getRedisClient().set(dKey, normalizeUserKey(userId), 'EX', 120, 'NX');
+        if (okDev !== 'OK') {
+          if (redisReserved) {
+            try { await getRedisClient().del(uKey); } catch {}
+          }
+          return { reserved: false, reason: 'A Waypoint Ranked session is already initializing on this device.' };
+        }
+      } catch {
+        // Memory fallback
+      }
+      this.memoryPendingLocks.add(dKey);
+    }
+
+    this.memoryPendingLocks.add(uKey);
+    return { reserved: true };
+  }
+
+  public async releaseRankedReservation(userId: string, deviceKey?: string, now = Date.now()): Promise<void> {
+    const dayKey = getUtcDayKey(now);
+    const uKey = this.pendingUserKey(dayKey, userId);
+    this.memoryPendingLocks.delete(uKey);
+    try { await getRedisClient().del(uKey); } catch {}
+
+    if (deviceKey && deviceKey.trim().length >= 6) {
+      const dKey = this.pendingDeviceKey(dayKey, deviceKey);
+      this.memoryPendingLocks.delete(dKey);
+      try { await getRedisClient().del(dKey); } catch {}
+    }
+  }
+
+  /**
+   * If the node process restarted mid-match and dropped the 20-min timer, lazily finalizes
+   * any expired Ranked room stored in Redis so the runner's progress is never orphaned.
+   */
+  public async reconcileOrphanedRun(userId: string, store: MinimalRoomStoreReader, now = Date.now()): Promise<void> {
+    if (!userId || !userId.trim()) return;
+    const profile = await this.readRawProfile(userId);
+    if (!profile?.activeRoomId) return;
+
+    const room = await store.getRoom(profile.activeRoomId);
+    if (!room) {
+      profile.activeRoomId = null;
+      await this.saveProfile(profile);
+      return;
+    }
+
+    if (room.status === 'ENDED' || room.rankedRecorded) {
+      profile.activeRoomId = null;
+      await this.saveProfile(profile);
+      return;
+    }
+
+    const startedAt = room.startedAt ?? room.createdAt;
+    const maxEndMs = startedAt + (room.config.roundDurationSec || RANKED_DURATION_SEC) * 1000 + 15_000;
+    if (now < maxEndMs) return;
+
+    const normUid = normalizeUserKey(userId);
+    const player = Array.from(room.players.values()).find((p) => normalizeUserKey(p.userId) === normUid);
+    if (!player) return;
+
+    const isCheated = Boolean(
+      player.isGpsSpoofed ||
+      player.rankedViolationReason ||
+      (player.totalOverspeedCount || 0) >= 2 ||
+      (player.consecutiveOverspeedCount || 0) >= 3
+    );
+    await this.recordRankedResult({
+      userId: player.userId,
+      displayName: player.displayName || profile.displayName || 'Runner',
+      countryCode: room.config.countryCode || profile.countryCode,
+      checkpointsCompleted: player.completedCheckpoints?.length || 0,
+      totalCheckpoints: room.config.total_checkpoints || RANKED_TOTAL_CHECKPOINTS,
+      elapsedSec: Math.min(RANKED_DURATION_SEC, Math.max(1, Math.round((maxEndMs - startedAt) / 1000))),
+      isDisqualified: isCheated,
+      now,
+    });
+    room.rankedRecorded = true;
+    room.status = 'ENDED' as any;
+    await store.saveRoom(room);
+  }
+
   public async canStartRankedToday(
     userId: string,
     now = Date.now(),
@@ -438,6 +575,7 @@ export class RankedService {
     profile.lastStartedDayKey = dayKey;
     profile.activeRoomId = roomId;
     await this.saveProfile(profile);
+    await this.releaseRankedReservation(userId, options?.deviceKey, now);
 
     if (options?.deviceKey && options.deviceKey.trim().length >= 6) {
       const lockKey = this.deviceLockKey(dayKey, options.deviceKey);

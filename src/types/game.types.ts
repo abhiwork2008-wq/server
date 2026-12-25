@@ -56,6 +56,7 @@ export interface Player {
   totalOverspeedCount?: number;
   isGpsSpoofed?: boolean;
   rankedViolationReason?: string | null;
+  disconnectedAt?: number | null;
   isSubmittingPhoto?: boolean;
   startCoords?: { lat: number; lng: number } | null;
   lastCheckpointCoords?: { lat: number; lng: number } | null;
@@ -81,6 +82,7 @@ export interface RunnerSnapshot {
   coords: { lat: number; lng: number };
   speed?: number;
   capturedAt: number;
+  isDisconnected?: boolean;
 }
 
 export interface RunnerPingSnapshotPayload {
@@ -163,6 +165,8 @@ export interface RoomState {
   players: Map<string, Player>; // Keyed by socketId
   createdAt: number;
   startedAt?: number | null;
+  headStartEndsAt?: number | null;
+  lastPingSnapshotAt?: number | null;
   rankedRecorded?: boolean;
 }
 
@@ -177,5 +181,7 @@ export interface SerializedRoomState {
   players: Record<string, Player>;
   createdAt: number;
   startedAt?: number | null;
+  headStartEndsAt?: number | null;
+  lastPingSnapshotAt?: number | null;
   rankedRecorded?: boolean;
 }

@@ -127,19 +127,28 @@ function hashToken(token: string): string {
 
 export class BillingService {
   private memoryLedger = new Map<string, StoredEntitlementRecord>();
+  private memoryDeviceStarters = new Map<string, string>();
+  private memoryDeviceAdDays = new Map<string, { userId: string; count: number }>();
+  private usedTokensGlobal = new Map<string, string>();
   private cachedAccessToken: { token: string; expiresAt: number } | null = null;
 
   private getKey(userId: string): string {
     return `${BILLING_KEY_PREFIX}${normalizeUserKey(userId)}`;
   }
 
-  private createFreshRecord(userId: string): StoredEntitlementRecord {
+  private normalizeDeviceHash(deviceKey?: string): string | null {
+    const clean = (deviceKey || '').trim().toLowerCase();
+    if (clean.length < 6) return null;
+    return hashToken(clean);
+  }
+
+  private createFreshRecord(userId: string, initialCredits = STARTER_HOST_CREDITS): StoredEntitlementRecord {
     const now = Date.now();
     return {
       userId: normalizeUserKey(userId),
-      hostCredits: STARTER_HOST_CREDITS,
-      starterGranted: true,
-      starterGrantedAt: now,
+      hostCredits: initialCredits,
+      starterGranted: initialCredits > 0,
+      starterGrantedAt: initialCredits > 0 ? now : 0,
       commanderPlan: null,
       commanderExpiresAt: null,
       adFreeUnlocked: false,
@@ -200,8 +209,9 @@ export class BillingService {
     };
   }
 
-  private async loadRecord(userId: string): Promise<StoredEntitlementRecord> {
+  private async loadRecord(userId: string, deviceKey?: string): Promise<StoredEntitlementRecord> {
     const key = this.getKey(userId);
+    const normUid = normalizeUserKey(userId);
     let record: StoredEntitlementRecord | null = null;
 
     try {
@@ -219,7 +229,31 @@ export class BillingService {
     }
 
     if (!record) {
-      record = this.createFreshRecord(userId);
+      let starterCredits = STARTER_HOST_CREDITS;
+      const devHash = this.normalizeDeviceHash(deviceKey);
+      if (devHash) {
+        const starterKey = `billing:device:starter:${devHash}`;
+        let claimedBy = this.memoryDeviceStarters.get(starterKey) ?? null;
+        if (!claimedBy) {
+          try {
+            claimedBy = await getRedisClient().get(starterKey);
+          } catch {
+            // Memory fallback
+          }
+        }
+        if (claimedBy && claimedBy !== normUid) {
+          // Only first account on this device receives starter credits
+          starterCredits = 0;
+        } else {
+          this.memoryDeviceStarters.set(starterKey, normUid);
+          try {
+            await getRedisClient().set(starterKey, normUid, 'EX', 365 * 24 * 3600);
+          } catch {
+            // Memory fallback
+          }
+        }
+      }
+      record = this.createFreshRecord(userId, starterCredits);
       await this.saveRecord(record);
       return record;
     }
@@ -244,8 +278,8 @@ export class BillingService {
     }
   }
 
-  public async getEntitlements(userId: string): Promise<PublicEntitlementSummary> {
-    const record = await this.loadRecord(userId);
+  public async getEntitlements(userId: string, deviceKey?: string): Promise<PublicEntitlementSummary> {
+    const record = await this.loadRecord(userId, deviceKey);
     return this.toPublicSummary(record);
   }
 
@@ -253,13 +287,13 @@ export class BillingService {
    * Authorizes a room creation attempt.
    * - Layer 1: Solo Waypoint Dash (`isSinglePlayer === true`) is 100% FREE.
    * - Layer 2: TOPA COMMANDER subscription has unlimited multiplayer hosting (up to 50 players).
-   * - Layer 1 & 2 Credits: Starter credits / Purchased Host Passes / Ad Credits consume 1 credit (up to 12 players).
+   * - Layer 1 & 2 Credits: Starter credits / Purchased Host Passes / Ad Credits consume 1 credit (up to 20 players).
    */
   public async authorizeAndConsumeRoomHost(
     userId: string,
-    options: { isSinglePlayer: boolean; gameMode?: string }
+    options: { isSinglePlayer: boolean; gameMode?: string; deviceKey?: string }
   ): Promise<RoomHostAuthorizationResult> {
-    const record = await this.loadRecord(userId);
+    const record = await this.loadRecord(userId, options.deviceKey);
     const now = Date.now();
 
     if (options.isSinglePlayer) {
@@ -318,7 +352,8 @@ export class BillingService {
    */
   public async claimRewardedAdReward(
     userId: string,
-    rewardType: 'host_credit' | 'pro_share_card' = 'host_credit'
+    rewardType: 'host_credit' | 'pro_share_card' = 'host_credit',
+    deviceKey?: string
   ): Promise<{
     success: boolean;
     tokenGranted?: boolean;
@@ -326,7 +361,7 @@ export class BillingService {
     message: string;
     entitlements: PublicEntitlementSummary;
   }> {
-    const record = await this.loadRecord(userId);
+    const record = await this.loadRecord(userId, deviceKey);
     const now = Date.now();
 
     if (rewardType === 'pro_share_card') {
@@ -352,6 +387,33 @@ export class BillingService {
       };
     }
 
+    const devHash = this.normalizeDeviceHash(deviceKey);
+    const dayKey = getUtcDayKey(now);
+    const devAdKey = devHash ? `billing:device:ad:${dayKey}:${devHash}` : null;
+    let devAdState: { userId: string; count: number } | null = null;
+    if (devAdKey) {
+      devAdState = this.memoryDeviceAdDays.get(devAdKey) ?? null;
+      if (!devAdState) {
+        try {
+          const raw = await getRedisClient().get(devAdKey);
+          if (raw) {
+            devAdState = JSON.parse(raw) as { userId: string; count: number };
+          }
+        } catch {
+          // Memory fallback
+        }
+      }
+      if (devAdState && devAdState.count >= ADS_REQUIRED_PER_FREE_TOKEN) {
+        return {
+          success: false,
+          tokenGranted: false,
+          code: 'DAILY_DEVICE_AD_LIMIT_REACHED',
+          message: `Device daily free token already claimed (${ADS_REQUIRED_PER_FREE_TOKEN}/${ADS_REQUIRED_PER_FREE_TOKEN} ads today). Resets at 00:00 UTC.`,
+          entitlements: this.toPublicSummary(record, now),
+        };
+      }
+    }
+
     record.rewardedAdsToday += 1;
     const tokenGranted = record.rewardedAdsToday >= ADS_REQUIRED_PER_FREE_TOKEN;
     if (tokenGranted) {
@@ -359,6 +421,19 @@ export class BillingService {
     }
     record.lastRewardedAdAt = now;
     await this.saveRecord(record);
+
+    if (devAdKey) {
+      const nextDevState = {
+        userId: record.userId,
+        count: Math.max((devAdState?.count ?? 0) + 1, record.rewardedAdsToday),
+      };
+      this.memoryDeviceAdDays.set(devAdKey, nextDevState);
+      try {
+        await getRedisClient().set(devAdKey, JSON.stringify(nextDevState), 'EX', 60 * 60 * 36);
+      } catch {
+        // Memory fallback
+      }
+    }
 
     const remainingAds = Math.max(0, ADS_REQUIRED_PER_FREE_TOKEN - record.rewardedAdsToday);
     return {
@@ -417,6 +492,24 @@ export class BillingService {
       };
     }
 
+    // Global cross-account token replay check
+    const globalTokenKey = `billing:used_token:${tokenHash}`;
+    let claimedOwner = this.usedTokensGlobal.get(tokenHash) ?? null;
+    if (!claimedOwner) {
+      try {
+        claimedOwner = await getRedisClient().get(globalTokenKey);
+      } catch {
+        // Memory fallback
+      }
+    }
+    if (claimedOwner && claimedOwner !== record.userId) {
+      return {
+        success: false,
+        verificationMode: 'rejected',
+        error: 'Purchase token already redeemed by another operative account.',
+      };
+    }
+
     const pkg = packageName?.trim() || PLAY_PACKAGE_NAME;
     let verificationMode: 'google_play_api' | 'token_dedup_sandbox' = 'token_dedup_sandbox';
 
@@ -458,6 +551,13 @@ export class BillingService {
     record.processedPurchaseTokens.push(tokenHash);
     if (record.processedPurchaseTokens.length > 60) {
       record.processedPurchaseTokens = record.processedPurchaseTokens.slice(-60);
+    }
+
+    this.usedTokensGlobal.set(tokenHash, record.userId);
+    try {
+      await getRedisClient().set(globalTokenKey, record.userId, 'EX', 365 * 24 * 3600);
+    } catch {
+      // Memory fallback
     }
 
     await this.saveRecord(record);
