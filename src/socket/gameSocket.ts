@@ -20,6 +20,8 @@ import { billingService, COMMANDER_MAX_CHECKPOINTS, COMMANDER_MAX_DURATION_MIN, 
 import {
   rankedService,
   getDailyProtocol,
+  computeRankedRunPoints,
+  DailyProtocolSpec,
   RANKED_DURATION_SEC,
   RANKED_RADIUS_METERS,
   RANKED_TOTAL_CHECKPOINTS,
@@ -65,6 +67,67 @@ async function saveRecentWaypointCoords(userId: string, checkpoints: CheckpointC
   } catch {
     // Non-critical anti-repeat cache
   }
+}
+
+async function generateSingleRankedNextCheckpoint(params: {
+  center: LatLng;
+  radiusMeters: number;
+  startCoords: LatLng;
+  excludeCoords: LatLng[];
+  nextOrder: number;
+  protocolCode?: DailyProtocolSpec['code'];
+}): Promise<CheckpointCoord> {
+  const effectiveRadius = params.protocolCode === 'BLITZ_SURGE'
+    ? Math.round(params.radiusMeters * 0.78)
+    : params.radiusMeters;
+  const maxPreferredLeg = params.protocolCode === 'BLITZ_SURGE'
+    ? 280
+    : (params.protocolCode === 'STRIDE_PROTOCOL' && params.nextOrder > 5 ? 450 : 380);
+  const minBand = params.nextOrder <= 4 ? 50 : 75;
+  const maxBand = Math.min(effectiveRadius * 0.9, maxPreferredLeg);
+
+  const candidates = await generatePublicRoadCheckpoints(
+    params.center,
+    effectiveRadius,
+    8,
+    {
+      excludeCoords: params.excludeCoords,
+      startCoords: params.startCoords,
+      isRanked: true,
+    }
+  );
+
+  let chosen = candidates.find((cp) => {
+    const d = calculateHaversineDistanceMeters(params.startCoords, cp);
+    return d >= minBand && d <= maxBand;
+  });
+
+  if (!chosen && candidates.length > 0) {
+    const targetDist = (minBand + maxBand) / 2;
+    chosen = [...candidates].sort(
+      (a, b) =>
+        Math.abs(calculateHaversineDistanceMeters(params.startCoords, a) - targetDist) -
+        Math.abs(calculateHaversineDistanceMeters(params.startCoords, b) - targetDist)
+    )[0];
+  }
+
+  if (!chosen) {
+    const fallback = await generateRankedProgressiveCheckpoints(params.center, params.radiusMeters, 1, {
+      excludeCoords: params.excludeCoords,
+      startCoords: params.startCoords,
+      protocolCode: params.protocolCode,
+      isRanked: true,
+    });
+    chosen = fallback[0];
+  }
+
+  return {
+    id: chosen.id,
+    order: params.nextOrder,
+    lat: chosen.lat,
+    lng: chosen.lng,
+    name: chosen.name,
+  };
 }
 
 /**
@@ -302,7 +365,7 @@ export function registerSocketHandlers(io: SocketIOServer, store: RedisRoomStore
             (bestPlayer.totalOverspeedCount || 0) >= 2 ||
             (bestPlayer.consecutiveOverspeedCount || 0) >= 3
           );
-          const totalCp = currentRoom.config.total_checkpoints || RANKED_TOTAL_CHECKPOINTS;
+          const totalCp = currentRoom.config.total_checkpoints ?? RANKED_TOTAL_CHECKPOINTS;
           rankedSummary = await rankedService.recordRankedResult({
             userId: bestPlayer.userId,
             displayName: bestPlayer.displayName || 'Runner',
@@ -833,12 +896,24 @@ export function registerSocketHandlers(io: SocketIOServer, store: RedisRoomStore
               String(room.config.gameMode || '').toUpperCase() === 'WAYPOINT_DASH') &&
             newPlayer.currentCheckpoint
           ) {
+            const isRankedRoom = Boolean(room.config.isRanked || room.config.is_ranked);
+            const isFreeRoamRoom = !isRankedRoom && Boolean(
+              room.config.isFreeRoam ||
+              room.config.is_free_roam ||
+              room.config.win_condition === 'FREE_ROAM' ||
+              room.config.winCondition === 'FREE_ROAM'
+            );
+            const isEndless = isRankedRoom || isFreeRoamRoom;
             io.to(socket.id).emit('next_target', {
               roomId: normalizedRoomId,
               target: newPlayer.currentCheckpoint,
               queue: newPlayer.checkpointQueue,
-              remaining: newPlayer.checkpointQueue?.length || 0,
-              total: room.config.total_checkpoints || (newPlayer.completedCheckpoints?.length || 0) + (newPlayer.checkpointQueue?.length || 0),
+              remaining: isEndless ? -1 : (newPlayer.checkpointQueue?.length || 0),
+              total: isEndless
+                ? 0
+                : (room.config.total_checkpoints ?? ((newPlayer.completedCheckpoints?.length || 0) + (newPlayer.checkpointQueue?.length || 0))),
+              isFreeRoam: isFreeRoamRoom,
+              isRanked: isRankedRoom,
               completedCount: newPlayer.completedCheckpoints?.length || 0,
               alertMessage: 'Reconnected. Continue to target.',
             });
@@ -971,7 +1046,7 @@ export function registerSocketHandlers(io: SocketIOServer, store: RedisRoomStore
                     3,
                     Math.min(20, room.config.total_checkpoints || room.config.totalCheckpoints || 5)
                   ));
-          const initialBatchCount = isFreeRoamRoom ? 8 : totalCheckpoints;
+          const initialBatchCount = isRankedRoom ? 1 : (isFreeRoamRoom ? 8 : totalCheckpoints);
           room.config.total_checkpoints = totalCheckpoints;
           room.config.totalCheckpoints = totalCheckpoints;
           room.config.is_free_roam = isFreeRoamRoom;
@@ -1015,14 +1090,18 @@ export function registerSocketHandlers(io: SocketIOServer, store: RedisRoomStore
           const excludeCoords = await getRecentWaypointCoords(room.hostId);
           const rankedProtocol = isRankedRoom ? getDailyProtocol() : null;
 
-          // Generate tiered progressive public checkpoints for Ranked or smart polygon-aware points for Classic/Free Roam
+          // Ranked spawns only 1 active checkpoint up front; subsequent ones spawn 1-by-1 after player confirms
           const masterCheckpoints = isRankedRoom
-            ? await generateRankedProgressiveCheckpoints(center, radius, initialBatchCount, {
-                excludeCoords,
-                startCoords,
-                protocolCode: rankedProtocol?.code,
-                isRanked: true,
-              })
+            ? [
+                await generateSingleRankedNextCheckpoint({
+                  center,
+                  radiusMeters: radius,
+                  startCoords,
+                  excludeCoords,
+                  nextOrder: 1,
+                  protocolCode: rankedProtocol?.code,
+                }),
+              ]
             : await generatePublicRoadCheckpoints(center, radius, initialBatchCount, {
                 polygonPoints,
                 excludeCoords,
@@ -1214,7 +1293,9 @@ export function registerSocketHandlers(io: SocketIOServer, store: RedisRoomStore
 
         // If WAYPOINT_DASH, dispatch unique initial target coordinates to each player
         if (isWaypointMode) {
-          const isFreeRoamRoom = Boolean(room.config.isFreeRoam || room.config.is_free_roam || room.config.win_condition === 'FREE_ROAM');
+          const isRankedRoom = Boolean(room.config.isRanked || room.config.is_ranked);
+          const isFreeRoamRoom = !isRankedRoom && Boolean(room.config.isFreeRoam || room.config.is_free_roam || room.config.win_condition === 'FREE_ROAM');
+          const isEndlessQueue = isFreeRoamRoom || isRankedRoom;
           if (room.config.win_condition === 'TIME_LIMIT' || room.config.winCondition === 'TIME_LIMIT') {
             scheduleWaypointTimeLimitCheck(normalizedRoomId);
           }
@@ -1223,11 +1304,14 @@ export function registerSocketHandlers(io: SocketIOServer, store: RedisRoomStore
               roomId: normalizedRoomId,
               target: p.currentCheckpoint,
               queue: p.checkpointQueue,
-              remaining: isFreeRoamRoom ? -1 : (p.checkpointQueue?.length || 0),
-              total: isFreeRoamRoom ? 0 : room.config.total_checkpoints,
+              remaining: isEndlessQueue ? -1 : (p.checkpointQueue?.length || 0),
+              total: isEndlessQueue ? 0 : (room.config.total_checkpoints ?? 5),
               isFreeRoam: isFreeRoamRoom,
+              isRanked: isRankedRoom,
               completedCount: 0,
-              alertMessage: isFreeRoamRoom ? "Free roam active. Explore at your pace." : "Points set. Start running.",
+              alertMessage: isFreeRoamRoom
+                ? "Free roam active. Explore at your pace."
+                : (isRankedRoom ? "Target #1 locked. Click & confirm to advance." : "Points set. Start running."),
             });
           }
         }
@@ -1437,7 +1521,7 @@ export function registerSocketHandlers(io: SocketIOServer, store: RedisRoomStore
         }
         player.completedCheckpoints.push(completedCheckpoint);
 
-        const isFreeRoamRoom = Boolean(
+        const isFreeRoamRoom = !isRankedRoom && Boolean(
           room.config.isFreeRoam ||
           room.config.is_free_roam ||
           room.config.win_condition === 'FREE_ROAM' ||
@@ -1445,15 +1529,33 @@ export function registerSocketHandlers(io: SocketIOServer, store: RedisRoomStore
         );
 
         // Award per-checkpoint time bonus when enabled (e.g. +30s)
-        const timeBonusPerCheckpoint = isFreeRoamRoom
+        const timeBonusPerCheckpoint = (isFreeRoamRoom || isRankedRoom)
           ? 0
           : Math.max(0, Number(room.config.checkpointTimeBonusSec ?? room.config.checkpoint_time_bonus_sec ?? 0) || 0);
         if (timeBonusPerCheckpoint > 0) {
           player.bonusTimeSec = (player.bonusTimeSec || 0) + timeBonusPerCheckpoint;
         }
 
-        // In FREE_ROAM, auto-replenish fresh random checkpoints endlessly inside the chosen zone
-        if (isFreeRoamRoom && player.checkpointQueue.length <= 2) {
+        // In Ranked Mode: generate ONLY the next single checkpoint after player confirms the current one
+        if (isRankedRoom && player.checkpointQueue.length === 0) {
+          const center = room.config.geofenceCenter || { lat: completedCheckpoint.lat, lng: completedCheckpoint.lng };
+          const rankedProtocol = getDailyProtocol();
+          const historyExclude = await getRecentWaypointCoords(room.hostId);
+          const sessionExclude = [...player.completedCheckpoints, completedCheckpoint]
+            .slice(-24)
+            .map((cp) => ({ lat: cp.lat, lng: cp.lng }));
+          const nextCp = await generateSingleRankedNextCheckpoint({
+            center,
+            radiusMeters: RANKED_RADIUS_METERS,
+            startCoords: { lat: completedCheckpoint.lat, lng: completedCheckpoint.lng },
+            excludeCoords: [...sessionExclude, ...historyExclude],
+            nextOrder: player.completedCheckpoints.length + 1,
+            protocolCode: rankedProtocol.code,
+          });
+          player.checkpointQueue.push(nextCp);
+          await saveRecentWaypointCoords(room.hostId, [nextCp]);
+        } else if (isFreeRoamRoom && player.checkpointQueue.length <= 2) {
+          // In FREE_ROAM, auto-replenish fresh random checkpoints endlessly inside the chosen zone
           const center = room.config.geofenceCenter || { lat: completedCheckpoint.lat, lng: completedCheckpoint.lng };
           const radius = room.config.geofenceRadiusMeters && room.config.geofenceRadiusMeters > 0
             ? room.config.geofenceRadiusMeters
@@ -1479,10 +1581,12 @@ export function registerSocketHandlers(io: SocketIOServer, store: RedisRoomStore
           });
         }
 
+        const isUnlimitedProgressive = isFreeRoamRoom || isRankedRoom;
+
         // Update player's active target
         const nextTarget = player.checkpointQueue.length > 0 ? player.checkpointQueue[0] : null;
         player.currentCheckpoint = nextTarget;
-        const isQueueEmpty = !isFreeRoamRoom && player.checkpointQueue.length === 0;
+        const isQueueEmpty = !isUnlimitedProgressive && player.checkpointQueue.length === 0;
 
         if (isQueueEmpty) {
           player.finishedAt = Date.now();
@@ -1494,13 +1598,24 @@ export function registerSocketHandlers(io: SocketIOServer, store: RedisRoomStore
           scheduleWaypointTimeLimitCheck(normalizedRoomId);
         }
 
-        const totalCheckpoints = isFreeRoamRoom
+        const totalCheckpoints = isUnlimitedProgressive
           ? 0
-          : (room.config.total_checkpoints || (player.completedCheckpoints.length + player.checkpointQueue.length));
-        const remaining = isFreeRoamRoom ? -1 : player.checkpointQueue.length;
-        const successMsg = timeBonusPerCheckpoint > 0
-          ? `+${timeBonusPerCheckpoint}s bonus! Next one.`
-          : "Nice shot. Next one.";
+          : (room.config.total_checkpoints ?? (player.completedCheckpoints.length + player.checkpointQueue.length));
+        const remaining = isUnlimitedProgressive ? -1 : player.checkpointQueue.length;
+        const rankedElapsedSec = Math.max(1, Math.round((Date.now() - (room.startedAt || Date.now())) / 1000));
+        const rankedScore = isRankedRoom
+          ? computeRankedRunPoints({
+              checkpointsCompleted: player.completedCheckpoints.length,
+              totalCheckpoints,
+              elapsedSec: rankedElapsedSec,
+              protocolCode: getDailyProtocol().code,
+            })
+          : undefined;
+        const successMsg = isRankedRoom
+          ? `Confirmed! ${rankedScore} PTS • Next checkpoint locked.`
+          : (timeBonusPerCheckpoint > 0
+              ? `+${timeBonusPerCheckpoint}s bonus! Next one.`
+              : "Nice shot. Next one.");
 
         // Emit their next target to this player
         socket.emit('next_target', {
@@ -1509,6 +1624,8 @@ export function registerSocketHandlers(io: SocketIOServer, store: RedisRoomStore
           remaining,
           total: totalCheckpoints,
           isFreeRoam: isFreeRoamRoom,
+          isRanked: isRankedRoom,
+          rankedScore,
           timeBonusSec: timeBonusPerCheckpoint,
           completedCount: player.completedCheckpoints.length,
           alertMessage: isQueueEmpty ? "Done. Go catch your breath." : successMsg,
@@ -1521,6 +1638,7 @@ export function registerSocketHandlers(io: SocketIOServer, store: RedisRoomStore
           checkpointId: completedCheckpoint.id,
           completedOrder: completedCheckpoint.order,
           remaining,
+          rankedScore,
           timeBonusSec: timeBonusPerCheckpoint,
           alertMessage: successMsg,
         });
@@ -1576,17 +1694,17 @@ export function registerSocketHandlers(io: SocketIOServer, store: RedisRoomStore
               roomId: normalizedRoomId,
               winnerId: player.userId,
               winnerName: player.displayName,
-              winCondition: isRankedRoom ? 'RANKED_BLITZ_COMPLETE' : 'FIRST_TO_FINISH',
+              winCondition: isRankedRoom ? 'RANKED_COMPLETE' : 'FIRST_TO_FINISH',
               isRanked: isRankedRoom,
               rankedSummary,
-              message: isRankedRoom ? "ALL 15 SECURED! RANKED LOGGED." : "Done. Go catch your breath.",
+              message: isRankedRoom ? "WAYPOINT RANKED LOGGED." : "Done. Go catch your breath.",
               status: RoomStatus.ENDED,
               completedAt: Date.now(),
             };
 
             io.to(`room:${normalizedRoomId}`).emit('game_ended', winPayload);
             io.to(`room:${normalizedRoomId}`).emit('waypoint_game_over', winPayload);
-            console.log(`[WaypointDash] Match won by ${player.displayName} (${isRankedRoom ? 'RANKED_15_CLEAR' : 'FIRST_TO_FINISH'}) in room ${normalizedRoomId}!`);
+            console.log(`[WaypointDash] Match won by ${player.displayName} (${isRankedRoom ? 'RANKED_COMPLETE' : 'FIRST_TO_FINISH'}) in room ${normalizedRoomId}!`);
           } else {
             // TIME_LIMIT: check if all active players finished
             const allFinished = Array.from(room.players.values()).every(
@@ -1619,7 +1737,10 @@ export function registerSocketHandlers(io: SocketIOServer, store: RedisRoomStore
           nextTarget,
           remaining,
           total: totalCheckpoints,
+          completedCount: player.completedCheckpoints.length,
           isFreeRoam: isFreeRoamRoom,
+          isRanked: isRankedRoom,
+          rankedScore,
           timeBonusSec: timeBonusPerCheckpoint,
           isFinished: isQueueEmpty,
           rankedSummary,
@@ -2485,11 +2606,22 @@ export function registerSocketHandlers(io: SocketIOServer, store: RedisRoomStore
         player.safeRerollsUsed = used + 1;
         await store.saveRoom(room);
 
+        const isEndless = isRankedRoom || Boolean(
+          room.config.isFreeRoam ||
+          room.config.is_free_roam ||
+          room.config.win_condition === 'FREE_ROAM' ||
+          room.config.winCondition === 'FREE_ROAM'
+        );
         socket.emit('next_target', {
           roomId: normalizedRoomId,
           target: replacement,
-          remaining: player.checkpointQueue.length,
-          total: room.config.total_checkpoints || (player.completedCheckpoints?.length || 0) + player.checkpointQueue.length,
+          remaining: isEndless ? -1 : player.checkpointQueue.length,
+          total: isEndless
+            ? 0
+            : (room.config.total_checkpoints ?? ((player.completedCheckpoints?.length || 0) + player.checkpointQueue.length)),
+          isFreeRoam: !isRankedRoom && isEndless,
+          isRanked: isRankedRoom,
+          completedCount: player.completedCheckpoints?.length || 0,
           alertMessage: 'Safety reroll applied. Stay on sidewalks & public walkways.',
           isFinished: false,
         });
@@ -2535,7 +2667,7 @@ export function registerSocketHandlers(io: SocketIOServer, store: RedisRoomStore
             displayName: player.displayName || 'Runner',
             countryCode: room.config.countryCode,
             checkpointsCompleted: player.completedCheckpoints?.length || 0,
-            totalCheckpoints: room.config.total_checkpoints || RANKED_TOTAL_CHECKPOINTS,
+            totalCheckpoints: room.config.total_checkpoints ?? RANKED_TOTAL_CHECKPOINTS,
             elapsedSec,
             isDisqualified: isCheated,
           });

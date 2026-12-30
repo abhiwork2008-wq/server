@@ -137,13 +137,15 @@ async function runRankedTests() {
     userId: 'runner_in_1',
     displayName: 'Aarav',
     countryCode: 'IN',
-    checkpointsCompleted: 15,
-    elapsedSec: 610,
+    checkpointsCompleted: 18,
+    elapsedSec: 910,
     now: nextDayNow,
   });
   assert.strictEqual(day2Res.accepted, true);
+  assert.strictEqual(day2Res.entry?.checkpointsCompleted, 18);
+  assert.strictEqual(day2Res.entry?.totalCheckpoints, 0);
   assert.strictEqual(day2Res.profile.streakDays, 2);
-  assert.strictEqual(day2Res.profile.seasonCheckpoints, 26);
+  assert.strictEqual(day2Res.profile.seasonCheckpoints, 29);
 
   console.log('5. Verifying permanent account region lock (cannot change after login/first lock)...');
   const attemptSpoofStatus = await ranked.getStatus('runner_in_1', {
@@ -273,8 +275,12 @@ async function runRankedTests() {
     });
 
     const roomLive = await store.getRoom(acRoomId);
-    const cp1 = Array.from(roomLive!.players.values())[0].currentCheckpoint!;
+    const livePlayer = Array.from(roomLive!.players.values())[0];
+    assert.strictEqual(livePlayer.checkpointQueue?.length, 1); // Only 1 active checkpoint at a time (no 15 cap)
+    assert.strictEqual(roomLive!.config.total_checkpoints, 0);
+    const cp1 = livePlayer.currentCheckpoint!;
     assert.ok(cp1);
+    assert.strictEqual(cp1.order, 1);
 
     // Ranked submit_photo WITHOUT prior location_update must fail (prevents fake data.coords submission)
     const unverifiedSubmit: any = await new Promise((resolve) => {
@@ -347,7 +353,7 @@ async function runRankedTests() {
     });
     assert.strictEqual(darkReject.success, false);
 
-    // Valid bright photo succeeds for CP #1
+    // Valid bright photo succeeds for CP #1 and dynamically generates ONLY CP #2
     const okCapture1: any = await new Promise((resolve) => {
       socketClient.emit(
         'submit_photo',
@@ -364,10 +370,20 @@ async function runRankedTests() {
       );
     });
     assert.strictEqual(okCapture1.success, true);
+    assert.strictEqual(okCapture1.total, 0);
+    assert.strictEqual(okCapture1.remaining, -1);
+    assert.strictEqual(okCapture1.completedCount, 1);
+    assert.strictEqual(typeof okCapture1.rankedScore, 'number');
+    assert.ok(okCapture1.rankedScore >= 100);
+    assert.strictEqual(okCapture1.isFinished, false);
+    assert.ok(okCapture1.nextTarget);
+    assert.strictEqual(okCapture1.nextTarget.order, 2);
+    assert.notStrictEqual(okCapture1.nextTarget.id, cpAfterReroll.id);
 
     // Move near CP #2 and try reusing exact same photoHash -> rejected!
     const roomCp2 = await store.getRoom(acRoomId);
     const pCp2 = Array.from(roomCp2!.players.values())[0];
+    assert.strictEqual(pCp2.checkpointQueue?.length, 1);
     pCp2.currentCheckpoint!.lat = 18.6264;
     pCp2.currentCheckpoint!.lng = 73.8126;
     if (pCp2.checkpointQueue?.[0]) {

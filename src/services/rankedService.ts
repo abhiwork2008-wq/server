@@ -8,7 +8,7 @@ export interface MinimalRoomStoreReader {
 
 export const RANKED_DURATION_SEC = 1200; // 20-minute Waypoint Ranked run
 export const RANKED_RADIUS_METERS = 1000; // 1km runnable tactical sector
-export const RANKED_TOTAL_CHECKPOINTS = 15; // Progressive 3-tier sprint (15 total)
+export const RANKED_TOTAL_CHECKPOINTS = 0; // Unlimited 1-by-1 progressive targets inside 20:00 (no 15 cap)
 export const RANKED_MIN_SPACING_METERS = 75;
 
 export type RankedDivision = 'RECON' | 'TRACKER' | 'STRIKER' | 'APEX' | 'PHANTOM';
@@ -126,13 +126,13 @@ const PROTOCOLS: readonly Omit<DailyProtocolSpec, 'durationSec' | 'radiusMeters'
     code: 'BLITZ_SURGE',
     title: 'BLITZ SURGE',
     tagline: 'RAPID-FIRE MOMENTUM',
-    bonusRule: '+40 BONUS PTS per fast split captured across the 1km sector + full 15/15 clear speed bonus.',
+    bonusRule: '+40 BONUS PTS per fast split captured across the 1km sector in 20:00.',
   },
   {
     code: 'STRIDE_PROTOCOL',
     title: 'STRIDE PROTOCOL',
     tagline: 'DEEP SECTOR EXPANSION',
-    bonusRule: '+50 BONUS PTS per mid/outer sector waypoint (#6-15) secured inside 20:00.',
+    bonusRule: '+50 BONUS PTS per waypoint from #6 onward secured inside 20:00.',
   },
   {
     code: 'APEX_TRIAL',
@@ -185,6 +185,44 @@ export function getDailyProtocol(dayKey = getUtcDayKey()): DailyProtocolSpec {
     radiusMeters: RANKED_RADIUS_METERS,
     totalCheckpoints: RANKED_TOTAL_CHECKPOINTS,
   };
+}
+
+export function computeRankedRunPoints(params: {
+  checkpointsCompleted: number;
+  totalCheckpoints?: number;
+  elapsedSec: number;
+  protocolCode: DailyProtocolSpec['code'];
+}): number {
+  const cpCompleted = Math.max(0, Math.round(params.checkpointsCompleted));
+  if (cpCompleted <= 0) return 0;
+
+  const totalCp = params.totalCheckpoints && params.totalCheckpoints > 0 ? params.totalCheckpoints : 0;
+  const elapsedSec = Math.max(1, Math.min(RANKED_DURATION_SEC, Math.round(params.elapsedSec)));
+
+  let score = cpCompleted * 100;
+  if (totalCp > 0 && cpCompleted === totalCp) {
+    score += 150 + Math.max(0, RANKED_DURATION_SEC - elapsedSec);
+  } else {
+    const avgSecPerCp = elapsedSec / cpCompleted;
+    if (avgSecPerCp <= 90) {
+      score += cpCompleted * 20;
+    }
+    if (avgSecPerCp <= 60) {
+      score += cpCompleted * 15;
+    }
+  }
+
+  if (params.protocolCode === 'BLITZ_SURGE') {
+    const fastPaceCount = Math.min(
+      cpCompleted,
+      Math.floor((cpCompleted * 60) / Math.max(30, elapsedSec / cpCompleted))
+    );
+    score += fastPaceCount * 40;
+  } else if (params.protocolCode === 'STRIDE_PROTOCOL' && cpCompleted > 5) {
+    score += (cpCompleted - 5) * 50;
+  }
+
+  return score;
 }
 
 function compareDailyEntries(a: RankedDailyEntry, b: RankedDailyEntry): number {
@@ -518,7 +556,7 @@ export class RankedService {
       displayName: player.displayName || profile.displayName || 'Runner',
       countryCode: room.config.countryCode || profile.countryCode,
       checkpointsCompleted: player.completedCheckpoints?.length || 0,
-      totalCheckpoints: room.config.total_checkpoints || RANKED_TOTAL_CHECKPOINTS,
+      totalCheckpoints: room.config.total_checkpoints ?? RANKED_TOTAL_CHECKPOINTS,
       elapsedSec: Math.min(RANKED_DURATION_SEC, Math.max(1, Math.round((maxEndMs - startedAt) / 1000))),
       isDisqualified: isCheated,
       now,
@@ -639,8 +677,11 @@ export class RankedService {
       };
     }
 
-    const totalCp = Math.max(1, Math.min(RANKED_TOTAL_CHECKPOINTS, params.totalCheckpoints ?? RANKED_TOTAL_CHECKPOINTS));
-    const cpCompleted = Math.max(0, Math.min(totalCp, Math.round(params.checkpointsCompleted)));
+    const rawTotal = params.totalCheckpoints ?? RANKED_TOTAL_CHECKPOINTS;
+    const totalCp = rawTotal > 0 ? Math.max(1, rawTotal) : 0;
+    const cpCompleted = totalCp > 0
+      ? Math.max(0, Math.min(totalCp, Math.round(params.checkpointsCompleted)))
+      : Math.max(0, Math.min(250, Math.round(params.checkpointsCompleted)));
     const elapsedSec = Math.max(1, Math.min(RANKED_DURATION_SEC, Math.round(params.elapsedSec)));
     const protocol = getDailyProtocol(dayKey);
 
@@ -651,23 +692,13 @@ export class RankedService {
         ? profile.streakDays + 1
         : (profile.lastCompletedDayKey === dayKey ? Math.max(1, profile.streakDays) : 1);
 
-    // Score formula: 100 pts per checkpoint + time-saved efficiency + Daily Protocol + Streak bonus
-    let score = cpCompleted * 100;
-    if (cpCompleted === totalCp) {
-      score += 150 + Math.max(0, RANKED_DURATION_SEC - elapsedSec);
-    } else if (cpCompleted > 0) {
-      const avgSecPerCp = elapsedSec / cpCompleted;
-      if (avgSecPerCp <= 90) {
-        score += cpCompleted * 20;
-      }
-    }
-
-    if (protocol.code === 'BLITZ_SURGE' && cpCompleted > 0) {
-      const fastPaceCount = Math.min(cpCompleted, Math.floor((cpCompleted * 60) / Math.max(30, elapsedSec / cpCompleted)));
-      score += fastPaceCount * 40;
-    } else if (protocol.code === 'STRIDE_PROTOCOL' && cpCompleted > 5) {
-      score += (cpCompleted - 5) * 50;
-    }
+    // Score formula: 100 pts per checkpoint + pace efficiency + Daily Protocol + Streak bonus
+    let score = computeRankedRunPoints({
+      checkpointsCompleted: cpCompleted,
+      totalCheckpoints: totalCp,
+      elapsedSec,
+      protocolCode: protocol.code,
+    });
 
     const streakMultiplier = protocol.code === 'APEX_TRIAL' ? 2 : 1;
     score += Math.min(7, nextStreak) * 35 * streakMultiplier;
@@ -856,7 +887,7 @@ export class RankedService {
         displayName: e.displayName,
         countryCode: e.countryCode,
         checkpointsCompleted: e.seasonCheckpoints,
-        totalCheckpoints: Math.max(e.seasonCheckpoints, e.runsPlayed * RANKED_TOTAL_CHECKPOINTS),
+        totalCheckpoints: 0,
         elapsedSec: e.bestRunElapsedSec,
         score: e.seasonPoints,
         streakDays: e.streakDays,
